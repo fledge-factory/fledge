@@ -49,11 +49,13 @@ class DockerRunner:
         network: str,
         command: Sequence[str] = STEP_COMMAND,
         source_dir: Path | None = None,
+        memory_limit: str | None = None,
     ) -> None:
         self._client = docker.from_env()
         self._network = network
         self._command = list(command)
         self._source_dir = source_dir
+        self._memory_limit = memory_limit
 
     async def create_workspace(self, run_id: UUID) -> None:
         await asyncio.to_thread(self._client.volumes.create, name=volume_name(run_id))
@@ -92,6 +94,7 @@ class DockerRunner:
             # installs a handler; an init process forwards it so stop_step is
             # graceful instead of waiting out the kill timeout.
             init=True,
+            mem_limit=self._memory_limit,
         )
         if step_network is not None:
             step_network.connect(container)

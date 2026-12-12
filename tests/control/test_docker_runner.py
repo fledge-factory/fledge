@@ -258,6 +258,23 @@ async def test_source_dir_is_mounted_read_only_over_the_image_source(
     assert exit_code(client, step_run_id) == 0
 
 
+@pytest.mark.anyio
+async def test_memory_limit_caps_the_step_container(
+    network: str, client: docker.DockerClient, ids: Tracker
+) -> None:
+    runner = DockerRunner(network, command=SCRIPT_COMMAND, memory_limit="64m")
+    run_id = ids.run_id()
+    await runner.create_workspace(run_id)
+    step_run_id = ids.step_run_id()
+
+    await runner.start_step(
+        spec(run_id, step_run_id, 'test "$(cat /sys/fs/cgroup/memory.max)" = 67108864')
+    )
+    await wait_for_state(runner, step_run_id, ContainerState.EXITED)
+
+    assert exit_code(client, step_run_id) == 0
+
+
 SERVICE_PORT = 8080
 # Services have no command of their own, so the test service image runs the
 # script in its environment, the way SCRIPT_COMMAND does for steps.
