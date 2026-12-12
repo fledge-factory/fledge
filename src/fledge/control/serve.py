@@ -60,7 +60,11 @@ async def _serve(config: Settings, database_url: str, host: str, port: int) -> N
         loader = SnapshotLoader(store)
         orchestrator = Orchestrator(
             store,
-            DockerRunner(config.docker_network, source_dir=config.step_source_dir),
+            DockerRunner(
+                config.docker_network,
+                source_dir=config.step_source_dir,
+                memory_limit=config.step_memory_limit,
+            ),
             config,
             loader.workflow,
         )

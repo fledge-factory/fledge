@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     person holds none, so any number of runs may be in progress."""
     poll_interval_seconds: int = 30
     step_timeout_minutes: int = 60
+    step_memory_limit: str | None = None
+    """Memory cap for each step container in Docker's notation, such as "2g".
+    Unset means no cap."""
     step_secrets: Annotated[list[str], NoDecode] = [
         "GITHUB_TOKEN",
         "ANTHROPIC_API_KEY",
