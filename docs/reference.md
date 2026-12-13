@@ -15,7 +15,7 @@ Fledge is configured with environment variables. With the bundled
 | `FLEDGE_MAX_CONCURRENT_STEPS` | `1` | Containers running at once, across all runs. |
 | `FLEDGE_POLL_INTERVAL_SECONDS` | `30` | How often triggers and waits are polled. |
 | `FLEDGE_STEP_TIMEOUT_MINUTES` | `60` | How long one step or agent prompt may run. |
-| `FLEDGE_STEP_MEMORY_LIMIT` | None | Memory cap for each step container, such as `2g`. |
+| `FLEDGE_STEP_MEMORY_LIMIT` | None | Memory cap for each step container, such as `2g`. A step that exceeds it is killed by Docker and fails. |
 | `FLEDGE_STEP_SECRETS` | `GITHUB_TOKEN,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN` | Variables passed to step containers, comma-separated. |
 | `FLEDGE_WORKFLOWS_DIR` | `workflows` | Directory of workflow files. |
 | `FLEDGE_IMAGE` | `fledge:dev` | Image for step containers. |
