@@ -219,8 +219,8 @@ breaks CI, and leaves updates that need a significant migration for a person.
 `LinearIssues(team="ENG", label="fledge", repo="owner/name")` starts a run for
 each unfinished issue of the Linear team with key `ENG` that carries the
 label. The run works in the GitHub repository `repo`, and comments people add
-to the Linear issue reach the agent as guidance. Set `LINEAR_API_KEY` to a
-Linear API key.
+to the Linear issue reach the agent as guidance. Set `LINEAR_CLIENT_ID` and
+`LINEAR_CLIENT_SECRET` to the [credentials of your Linear app](reference.md#credentials).
 
 ```python
 from fledge.builtin.triggers import LinearIssues
