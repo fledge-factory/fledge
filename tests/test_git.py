@@ -1,5 +1,5 @@
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -92,6 +92,28 @@ class FakeContext:
 
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
         del url, state
+
+
+@pytest.mark.parametrize(
+    ("ref", "prefix"),
+    [("ENG-123", "fledge/eng-123-"), ("acme/api#142", "fledge/acme-api-142-")],
+)
+def test_clone_repo_names_the_branch_after_the_work_items_ref(
+    origin: Path, workspace: Path, ref: str, prefix: str
+) -> None:
+    ctx = FakeContext(workspace)
+    ctx.work = replace(ctx.work, ref=ref)
+
+    result = clone_repo.execute(ctx, {"url": str(origin)})
+
+    branch = prefix + ctx.run_id.hex[:8]
+    assert result == {
+        "url": str(origin),
+        "path": str(workspace / "repos" / "origin"),
+        "branch": branch,
+        "base": "main",
+    }
+    assert git(workspace / "repos" / "origin", "branch", "--show-current") == branch
 
 
 @pytest.mark.parametrize("with_token", [True, False])
