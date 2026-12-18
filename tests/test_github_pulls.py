@@ -189,6 +189,41 @@ def test_verify_pushed_passes_when_origin_has_the_local_head(repo: Repo) -> None
     )
 
 
+def diverge(repo: Repo) -> None:
+    """Leave origin with a commit the local branch lacks, and the reverse."""
+    commit_after_push(repo)
+    git(repo.path, "push", "origin", f"HEAD:refs/heads/{repo.branch}")
+    git(repo.path, "reset", "--hard", "HEAD~1")
+    (repo.path / "README.md").write_text("other\n")
+    git(repo.path, "commit", "--all", "--message", "other")
+
+
+@pytest.mark.usefixtures("token")
+@pytest.mark.parametrize(
+    ("prepare", "outcome", "on_origin"),
+    [
+        pytest.param(push_branch, "unchanged", True, id="nothing-new"),
+        pytest.param(commit_after_push, "pushed", True, id="new-commits"),
+        pytest.param(no_change, "pushed", True, id="branch-not-on-origin"),
+        pytest.param(make_dirty, "needs_agent", True, id="uncommitted-work"),
+        pytest.param(diverge, "needs_agent", False, id="origin-has-other-commits"),
+    ],
+)
+def test_push_commits_pushes_only_what_needs_no_judgement(
+    repo: Repo, prepare: Callable[[Repo], None], outcome: str, *, on_origin: bool
+) -> None:
+    prepare(repo)
+
+    pushed = pulls.push_commits.execute(
+        FakeContext(repo.path), {"repo": repo_json(repo)}
+    )
+
+    assert pushed == outcome
+    origin = git(repo.path, "ls-remote", "origin", f"refs/heads/{repo.branch}")
+    local = git(repo.path, "rev-parse", "HEAD")
+    assert (origin.split()[0] == local) is on_origin
+
+
 def test_verify_pushed_needs_a_token(repo: Repo) -> None:
     push_branch(repo)
 
@@ -1461,8 +1496,7 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
         {"repo": repo_json(repo), "number": 5, "url": pr.url},
         review,
         {"message": "Renamed it.", "structured": None},
-        {"message": "Pushed.", "structured": None},
-        None,
+        "pushed",
         None,
         {"kind": "passed"},
     ]
@@ -1480,8 +1514,7 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
         ("step", "verify_opened"),
         ("wait", "merged"),
         ("step", "implementer"),
-        ("step", "implementer"),
-        ("step", "verify_pushed"),
+        ("step", "push_commits"),
         ("step", "comment"),
         ("wait", "merged"),
     ]
@@ -1490,12 +1523,51 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
     assert "--draft" in open_prompt
     assert list(calls[2].handles) == [PR_KEY]
     assert calls[3].args["handles"] == [PR_KEY]
-    assert calls[6].args == {
+    assert calls[5].args == {
         "pr": pr_json(repo),
         "body": "Renamed it.",
         "key": None,
         "agent": "implementer",
     }
+
+
+def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
+    tmp_path: Path,
+) -> None:
+    repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
+    pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+
+    @workflow(trigger=GitHubIssues("acme/api", "fledge"))
+    def fix(run: Run) -> None:
+        session = implementer.session(repo)
+        session.connect(pr)
+        session.prompt("Fix it.")
+
+    run = Run(uuid4(), WORK)
+    results: list[JsonValue] = [
+        {"message": "Fixed.", "structured": None},
+        "needs_agent",
+        {"message": "Merged and pushed.", "structured": None},
+        None,
+    ]
+    journal: list[CallRow] = []
+    calls: list[PendingCall] = []
+    for result in results:
+        outcome = engine.replay(fix, run, SINCE, journal)
+        assert isinstance(outcome, engine.Suspended)
+        calls.append(outcome.call)
+        journal.append(entry(run, outcome.call, result))
+
+    assert engine.replay(fix, run, SINCE, journal) == engine.Succeeded()
+    assert [(c.kind, c.name) for c in calls] == [
+        ("step", "implementer"),
+        ("step", "push_commits"),
+        ("step", "implementer"),
+        ("step", "verify_pushed"),
+    ]
+    push_prompt = calls[2].args["prompt"]
+    assert isinstance(push_prompt, str)
+    assert "merge" in push_prompt
 
 
 def test_open_pull_request_without_draft_does_not_ask_for_one(tmp_path: Path) -> None:

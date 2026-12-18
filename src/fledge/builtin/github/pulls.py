@@ -89,7 +89,9 @@ class PullRequest:
         return work_item_key(PULL_REQUEST_KIND, str(self.number))
 
     def after_turn(self, session: Session) -> None:
-        push(session.agent, self)
+        # A turn that committed nothing, such as a reviewer's, pushes nothing.
+        if push_commits(self.repo) == "needs_agent":
+            push(session.agent, self)
 
     def respond(self, session: Session, message: str) -> None:
         comment(self, message, agent=session.agent.name)
@@ -283,6 +285,38 @@ def check_pushed(repo: Repo, token: str) -> None:
             f"{repo.branch} on origin is at {remote_sha}, "
             f"but the local HEAD is at {local}"
         )
+
+
+PushOutcome = Literal["unchanged", "pushed", "needs_agent"]
+
+
+def push_fast_forward(repo: Repo, token: str) -> PushOutcome:
+    """Push the branch's new commits when that needs no judgement.
+
+    "needs_agent" means there is uncommitted work, or origin has commits the
+    local branch lacks, and an agent has to commit or merge first.
+    """
+    if git(repo.path, "status", "--porcelain"):
+        return "needs_agent"
+    ref = f"refs/heads/{repo.branch}"
+    local = git(repo.path, "rev-parse", "HEAD")
+    remote = git(repo.path, "ls-remote", "origin", ref, token=token)
+    if remote:
+        remote_sha = remote.split()[0]
+        if remote_sha == local:
+            return "unchanged"
+        git(repo.path, "fetch", "origin", ref, token=token)
+        if git(repo.path, "rev-list", "--count", f"{local}..{remote_sha}") != "0":
+            return "needs_agent"
+    git(repo.path, "push", "origin", f"HEAD:{ref}", token=token)
+    return "pushed"
+
+
+@step
+def push_commits(ctx: StepContext, repo: Repo) -> PushOutcome:
+    outcome = push_fast_forward(repo, api.token())
+    ctx.log(f"{repo.branch}: {outcome}")
+    return outcome
 
 
 def find_pull_request(client: httpx.Client, repo: Repo) -> PullRequest:
