@@ -37,6 +37,8 @@ class Session:
     since: datetime | None = None
     """When `run` last returned. The next `run` asks its check for feedback
     from then on, so nothing given in between is missed."""
+    awaiting: bool = False
+    """Whether the latest turn ended because a tool asked a person something."""
 
     def connect(self, *handles: Handle) -> None:
         self.handles.extend(handles)
@@ -52,6 +54,12 @@ class Session:
     ) -> str | T:
         """Run the agent until it yields, then let each connected handle act.
 
+        The agent is given the tools of the connected handles. Its final
+        message is posted on each handle whose feedback or guidance the turn
+        answered, unless the agent used one of that handle's tools during the
+        turn, or `returns` is given: a typed result's final message is not
+        written for a person.
+
         Returns what `Agent.prompt` returns.
         """
         if isinstance(prompt, Feedback):
@@ -61,10 +69,21 @@ class Session:
             text = prompt
             answered = set()
         schema = None if returns is None else TypeAdapter(returns).json_schema()
+        tools = [tool for handle in self.handles for tool in handle.tools()]
+        names = [tool.name for tool in tools]
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"the handles of this session give two tools the same name: {names}"
+            )
         output = self.agent.turn(
-            text, self.repo, schema, [handle.key for handle in self.handles]
+            text, self.repo, schema, [handle.key for handle in self.handles], tools
         )
+        self.awaiting = output.awaiting
         answered.update(output.delivered)
+        if returns is None:
+            answered.difference_update(output.used)
+        else:
+            answered.clear()
         # Every handle acts before any reply is posted, so a reply that says
         # the work is pushed is true by the time a person reads it.
         for handle in self.handles:

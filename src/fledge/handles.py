@@ -4,7 +4,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from fledge.sessions import Session
+    from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -48,4 +51,8 @@ class Handle(Protocol):
 
     def respond(self, message: str) -> None:
         """Post the agent's reply to feedback that came from this handle."""
+        ...
+
+    def tools(self) -> "Sequence[Tool]":
+        """What the session's agent can do on this handle during a turn."""
         ...

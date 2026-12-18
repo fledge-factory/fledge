@@ -7,7 +7,7 @@ from typing import overload
 
 from pydantic import JsonValue, PydanticSchemaGenerationError, TypeAdapter
 
-from fledge import engine
+from fledge import engine, toolserver
 from fledge.checks import (
     Check,
     Feedback,
@@ -22,6 +22,7 @@ from fledge.git import prepare_agent_git
 from fledge.handles import Event
 from fledge.harnesses import Harness, Turn
 from fledge.sessions import Session
+from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,10 @@ class TurnOutput:
     structured: JsonValue
     delivered: list[str] = field(default_factory=list)
     """The handle keys of the guidance the agent was given during the turn."""
+    used: list[str] = field(default_factory=list)
+    """The key of the handle of each tool the agent called during the turn."""
+    awaiting: bool = False
+    """A tool the agent called asked a person something, which ended the turn."""
 
 
 @dataclass(frozen=True)
@@ -112,9 +117,11 @@ class Agent:
         repo: Repo,
         schema: dict[str, JsonValue] | None,
         handles: Sequence[str],
+        tools: Sequence[Tool] = (),
     ) -> TurnOutput:
         """Run the agent in `repo` until it yields, as a session connected to
-        `handles` does. `schema` is the JSON Schema of its final answer, if any."""
+        `handles` does, with their `tools`. `schema` is the JSON Schema of its
+        final answer, if any."""
         return run_turn.call_as(
             self.name,
             self.sandbox,
@@ -123,6 +130,7 @@ class Agent:
             repo,
             schema,
             handles=list(handles),
+            tools=list(tools),
         )
 
     def session(self, repo: Repo) -> Session:
@@ -168,11 +176,14 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     schema: dict[str, JsonValue] | None,
     *,
     handles: list[str],
+    tools: list[Tool],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
     `schema` is the JSON Schema its final answer must satisfy, if any.
-    `handles` are the keys of the handles the agent's session is connected to.
+    `handles` are the keys of the handles the agent's session is connected to,
+    and `tools` what those handles let the agent do. The control plane runs a
+    tool only if it is among the `tools` recorded for this step.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
@@ -186,9 +197,13 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     session_id = session_file.read_text() if session_file.exists() else None
     prepare_agent_git()
     delivered: list[str] = []
+    used: list[str] = []
+    awaiting = False
     while True:
+        toolserver.clear_calls(state_dir)
         turn = harness.run_turn(
-            Turn(prompt, repo.path, state_dir, session_id, schema), ctx.agent_event
+            Turn(prompt, repo.path, state_dir, session_id, schema, tools),
+            ctx.agent_event,
         )
         session_id = turn.session_id
         session_file.write_text(session_id)
@@ -196,6 +211,13 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         # if a later one fails the step.
         if turn.usage is not None:
             ctx.record_usage(agent.name, turn.usage)
+        called = toolserver.calls(state_dir)
+        used += [call.handle for call in called]
+        if any(call.awaiting for call in called):
+            # The agent stopped to wait for a person, so guidance that is
+            # already waiting is left for the session to deliver.
+            awaiting = True
+            break
         guidance = ctx.claim_guidance(handles)
         if not guidance:
             break
@@ -204,4 +226,4 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         prompt = _guidance_prompt(guidance)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
-    return TurnOutput(turn.final_message, turn.structured, delivered)
+    return TurnOutput(turn.final_message, turn.structured, delivered, used, awaiting)

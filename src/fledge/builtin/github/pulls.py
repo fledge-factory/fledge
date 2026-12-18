@@ -7,7 +7,7 @@ real client with api.client from GITHUB_TOKEN.
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, overload
@@ -33,6 +33,7 @@ from fledge.engine import RunStopped, step
 from fledge.git import clone, git
 from fledge.handles import work_item_key
 from fledge.sessions import Session
+from fledge.tools import Tool, ToolResult, bind
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,21 @@ class PullRequest:
 
     def respond(self, message: str) -> None:
         comment(self, message)
+
+    def tools(self) -> Sequence[Tool]:
+        return [
+            bind(
+                comment_tool,
+                handle=self.key,
+                name="comment",
+                description=(
+                    f"Post a comment in the conversation of pull request "
+                    f"#{self.number} ({self.url}). Use it to tell the people "
+                    "following the pull request something."
+                ),
+                pr=self,
+            )
+        ]
 
 
 class _Head(BaseModel):
@@ -475,6 +491,13 @@ def comment(
     with api.client(api.token()) as client:
         post_comment(client, pr, body, key)
     ctx.log(f"commented on {pr.url}")
+
+
+def comment_tool(pr: PullRequest, body: str) -> ToolResult:
+    """The pull request's `comment` tool. It runs in the control plane."""
+    with api.client(api.token()) as client:
+        post_comment(client, pr, body, None)
+    return ToolResult(f"commented on {pr.url}")
 
 
 def merge_pull_request(

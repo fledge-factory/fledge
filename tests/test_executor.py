@@ -351,3 +351,23 @@ def test_client_errors_are_not_retried() -> None:
         run_executor(fake)
 
     assert len(fake.requests) == 1
+
+
+def test_call_tool_posts_the_call_and_returns_the_result() -> None:
+    seen: list[tuple[str, JsonValue]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"text": "asked ann", "awaiting": True})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://control-plane"
+    ) as client:
+        result = ControlPlane(client, STEP_RUN_ID, FAST).call_tool(
+            "ask", {"question": "tabs?"}
+        )
+
+    assert seen == [
+        (f"{BASE}/tools/call", {"name": "ask", "arguments": {"question": "tabs?"}})
+    ]
+    assert (result.text, result.awaiting, result.is_error) == ("asked ann", True, False)

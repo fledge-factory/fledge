@@ -1,5 +1,7 @@
 import json
+import shlex
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -9,6 +11,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from fledge.builtin.harnesses import ClaudeCode, Codex
 from fledge.harnesses import Harness, Turn, TurnResult, Usage
+from fledge.tools import Tool
 
 FAKE_CLI = """\
 #!{python}
@@ -89,8 +92,11 @@ def make_turn(
     prompt: str = "go",
     session_id: str | None = None,
     schema: dict[str, JsonValue] | None = None,
+    tools: Sequence[Tool] = (),
 ) -> Turn:
-    return Turn(prompt, workspace, workspace.parent / "state", session_id, schema)
+    return Turn(
+        prompt, workspace, workspace.parent / "state", session_id, schema, tools
+    )
 
 
 CLAUDE_OK: list[dict[str, JsonValue]] = [
@@ -225,6 +231,30 @@ def test_claude_first_turn(tmp_path: Path, workspace: Path) -> None:
         "--verbose",
         "--dangerously-skip-permissions",
     ]
+
+
+def test_claude_loads_the_tool_server_for_a_turn_with_tools(
+    tmp_path: Path, workspace: Path
+) -> None:
+    cli = fake_cli(tmp_path, CLAUDE_OK)
+    tool = Tool("comment", "Comment.", {"type": "object"}, "pull:5", "x:y", {})
+    turn = make_turn(workspace, tools=[tool])
+    server = [sys.executable, "-m", "fledge.toolserver", str(turn.state_dir)]
+
+    ClaudeCode(executable=str(cli.path)).run_turn(turn, lambda _: None)
+
+    argv = cli.argv()
+    assert json.loads(str(argv[argv.index("--mcp-config") + 1])) == {
+        "mcpServers": {
+            "fledge": {"type": "stdio", "command": server[0], "args": server[1:]}
+        }
+    }
+    [hook] = json.loads(str(argv[argv.index("--settings") + 1]))["hooks"]["PostToolUse"]
+    assert hook["matcher"] == "mcp__fledge__.*"
+    assert shlex.split(hook["hooks"][0]["command"]) == [*server, "--stop-if-awaiting"]
+    # What the server started by that command would offer.
+    [written] = json.loads((turn.state_dir / "fledge_tools.json").read_text())
+    assert written["name"] == "comment"
 
 
 def test_claude_resumed_turn(tmp_path: Path, workspace: Path) -> None:

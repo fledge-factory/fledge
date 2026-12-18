@@ -32,6 +32,8 @@ from fledge.wire import (
     PullRequestIn,
     StepResult,
     StepRunContext,
+    ToolCallIn,
+    ToolCallOut,
     UsageIn,
 )
 from fledge.workflows import load_workflows
@@ -104,6 +106,12 @@ class ControlPlane:
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
         body = PullRequestIn(url=url, state=state)
         self._request("POST", "/pull-requests", body.model_dump(mode="json"))
+
+    def call_tool(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallOut:
+        """Ask the control plane to run one of the tools this step's turn was given."""
+        body = ToolCallIn(name=name, arguments=arguments)
+        response = self._request("POST", "/tools/call", body.model_dump(mode="json"))
+        return ToolCallOut.model_validate(response.json())
 
     def report(self, result: StepResult) -> None:
         self._request("POST", "/result", result.model_dump(mode="json"))
