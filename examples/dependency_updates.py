@@ -13,13 +13,12 @@ fixes.
 
 from dataclasses import dataclass
 
-from fledge import Agent, Run, until, workflow
+from fledge import Agent, Run, workflow
 from fledge.builtin.github import (
     checkout_pull_request,
     checks_green,
     comment,
     merge,
-    push,
 )
 from fledge.builtin.harnesses import ClaudeCode
 from fledge.builtin.triggers import GitHubPullRequests
@@ -81,19 +80,20 @@ upgrader = Agent("upgrader", ClaudeCode())
 @workflow(trigger=GitHubPullRequests(repo=REPO, label="dependencies", checks="any"))
 def dependency_updates(run: Run) -> None:
     pr = checkout_pull_request(run.work)
-    for attempt, feedback in enumerate(until(checks_green(pr), max_rounds=5)):
+    session = upgrader.session(pr.repo)
+    # The agent's commits go on Dependabot's branch, pushed after each turn.
+    session.connect(pr.branch)
+    rounds = session.feedback(until=checks_green(pr), max_rounds=5)
+    for attempt, feedback in enumerate(rounds):
         if attempt == 0:
             failures = "\n\n".join(item.body for item in feedback.items)
-            triage = upgrader.prompt(
-                TRIAGE.format(work=run.work, failures=failures),
-                pr.repo,
-                returns=Triage,
+            triage = session.prompt(
+                TRIAGE.format(work=run.work, failures=failures), returns=Triage
             )
             if triage.significant_migration:
                 comment(pr, MIGRATION.format(summary=triage.summary), key="upgrade")
                 return
-            upgrader.prompt(FIX, pr.repo)
+            session.prompt(FIX)
         else:
-            upgrader.prompt(feedback, pr.repo)
-        push(upgrader, pr)
+            session.prompt(feedback)
     merge(pr)

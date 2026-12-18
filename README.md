@@ -60,20 +60,17 @@ implementer = Agent("implementer", ClaudeCode())
 @workflow(trigger=GitHubIssues(repo="owner/name", label="fledge"))
 def tickets(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
-    implementer.prompt(IMPLEMENT.format(work=run.work), repo)
+    session = implementer.session(repo)
+    session.prompt(IMPLEMENT.format(work=run.work))
 
     # If CI is still failing after 5 fixes, the run fails.
-    pr = open_pull_request(implementer, repo, draft=True)
-    for feedback in until(checks_green(pr), max_rounds=5):
-        implementer.prompt(feedback, repo)
-        push(implementer, pr)
+    pr = open_pull_request(session, draft=True)
+    session.connect(pr)
+    session.run(until=checks_green(pr), max_rounds=5)
     mark_ready(pr)
 
     # If the pull request is closed without merging, the run is cancelled.
-    for feedback in until(merged(pr), max_rounds=20):
-        reply = implementer.prompt(feedback, repo)
-        push(implementer, pr)
-        comment(pr, reply)
+    session.run(until=merged(pr), max_rounds=20)
 ```
 
 Edit it and run `docker compose restart fledge`. From here you can
