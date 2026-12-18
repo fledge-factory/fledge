@@ -40,7 +40,7 @@ CREDENTIAL = "ghp_test_credential"
 REPO = "/repos/acme/api"
 SHA = "a" * 40
 SINCE = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
-PR_KEY = "github.pull_request:https://github.com/acme/api/pull/5"
+PR_KEY = "github.pull_request:5"
 AFTER_GRACE = SINCE + timedelta(minutes=10)
 BEFORE = "2026-11-01T11:59:00Z"
 AFTER = "2026-11-01T12:01:00Z"

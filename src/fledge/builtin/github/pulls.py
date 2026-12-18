@@ -31,6 +31,7 @@ from fledge.checks import (
 from fledge.core import PullRequestState, Repo, StepContext, WorkItem
 from fledge.engine import RunStopped, step
 from fledge.git import clone, git
+from fledge.handles import work_item_key
 from fledge.sessions import Session
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,10 @@ interval, so a run moves on soon after CI finishes; `merged`, which makes more
 requests per poll and waits on people, keeps the control plane's interval."""
 
 LOG_TAIL_LINES = 50
+
+PULL_REQUEST_KIND = "github.pull_request"
+"""The source kind of the pull requests trigger, and the prefix of a pull
+request's handle key."""
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
@@ -79,7 +84,9 @@ class PullRequest:
 
     @property
     def key(self) -> str:
-        return f"github.pull_request:{self.url}"
+        # The same key the pull requests trigger's work item has, so comments
+        # that trigger polls reach a session connected to this pull request.
+        return work_item_key(PULL_REQUEST_KIND, str(self.number))
 
     def after_turn(self, session: Session) -> None:
         push(session.agent, self)
