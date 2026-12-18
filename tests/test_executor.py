@@ -358,7 +358,7 @@ def test_call_tool_posts_the_call_and_returns_the_result() -> None:
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append((request.url.path, json.loads(request.content)))
-        return httpx.Response(200, json={"text": "asked ann", "awaiting": True})
+        return httpx.Response(200, json={"text": "asked ann"})
 
     with httpx.Client(
         transport=httpx.MockTransport(handler), base_url="http://control-plane"
@@ -370,4 +370,4 @@ def test_call_tool_posts_the_call_and_returns_the_result() -> None:
     assert seen == [
         (f"{BASE}/tools/call", {"name": "ask", "arguments": {"question": "tabs?"}})
     ]
-    assert (result.text, result.awaiting, result.is_error) == ("asked ann", True, False)
+    assert (result.text, result.is_error) == ("asked ann", False)

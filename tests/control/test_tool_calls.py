@@ -55,10 +55,6 @@ def tickets(run: Run) -> None:
     del run
 
 
-def ask(question: str) -> ToolResult:
-    return ToolResult(f"asked {question!r}", awaiting=True)
-
-
 def explode(why: str) -> ToolResult:
     raise ValueError(why)
 """
@@ -154,7 +150,6 @@ async def test_a_call_runs_the_tool_on_the_pull_request_it_is_bound_to(
     assert response.status_code == 200
     assert response.json() == {
         "text": "commented on https://github.com/acme/api/pull/5",
-        "awaiting": False,
         "is_error": False,
     }
     assert github == [
@@ -207,23 +202,8 @@ async def test_a_tool_that_raises_is_recorded_as_failed_and_the_agent_is_told_wh
     assert response.status_code == 200
     assert response.json() == {
         "text": "ValueError: no such thread",
-        "awaiting": False,
         "is_error": True,
     }
     assert await tool_events(store, step) == [
         'explode {"why": "no such thread"} failed: ValueError: no such thread'
     ]
-
-
-async def test_a_tool_that_asks_a_person_reports_that_it_is_awaiting(
-    client: httpx.AsyncClient, store: Store
-) -> None:
-    step = await turn_step(store, [snapshot_tool("ask")])
-
-    response = await call(client, step, "ask", {"question": "tabs?"})
-
-    assert response.json() == {
-        "text": "asked 'tabs?'",
-        "awaiting": True,
-        "is_error": False,
-    }

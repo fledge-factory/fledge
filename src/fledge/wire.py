@@ -93,5 +93,4 @@ class ToolCallIn(BaseModel):
 class ToolCallOut(BaseModel):
     text: str
     """What the tool returned, or why it failed."""
-    awaiting: bool = False
     is_error: bool = False

@@ -2,7 +2,6 @@
 
 import json
 import logging
-import shlex
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
@@ -234,12 +233,7 @@ def _turn_result(
 
 
 def _tool_argv(turn: Turn) -> list[str]:
-    """The options that give the turn its tools.
-
-    `--mcp-config` adds the tool server to the MCP servers Claude Code loads.
-    The hook runs after each of the server's tools and ends the turn once one
-    of them is waiting for a person's answer.
-    """
+    """The option that adds the tool server to the MCP servers Claude Code loads."""
     server = toolserver.server_argv(turn)
     mcp = {
         "mcpServers": {
@@ -250,24 +244,7 @@ def _tool_argv(turn: Turn) -> list[str]:
             }
         }
     }
-    settings = {
-        "hooks": {
-            "PostToolUse": [
-                {
-                    "matcher": f"mcp__{toolserver.SERVER_NAME}__.*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": shlex.join(
-                                [*server, toolserver.STOP_IF_AWAITING]
-                            ),
-                        }
-                    ],
-                }
-            ]
-        }
-    }
-    return ["--mcp-config", json.dumps(mcp), "--settings", json.dumps(settings)]
+    return ["--mcp-config", json.dumps(mcp)]
 
 
 @dataclass(frozen=True)

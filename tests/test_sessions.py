@@ -111,14 +111,12 @@ def turn(
     *,
     used: Sequence[str] = (),
     structured: JsonValue = None,
-    awaiting: bool = False,
 ) -> JsonValue:
     return {
         "message": message,
         "structured": structured,
         "delivered": list(delivered),
         "used": list(used),
-        "awaiting": awaiting,
     }
 
 
@@ -398,23 +396,3 @@ def test_the_final_message_of_a_typed_result_is_never_posted() -> None:
     assert outcome == Succeeded()
     assert plans[-1] == Plan(["a"])
     assert summary(calls) == [("fixer",), ("acted", ISSUE, "after a turn of fixer")]
-
-
-def test_a_session_reports_that_its_turn_ended_awaiting_a_person() -> None:
-    seen: list[bool] = []
-
-    @workflow(trigger=TRIGGER)
-    def flow(run: Run) -> None:
-        del run
-        session = fixer.session(REPO)
-        session.connect(FakeHandle(ISSUE, "ask"))
-        session.prompt("fix the bug")
-        seen.append(session.awaiting)
-        session.prompt("ann said tabs")
-        seen.append(session.awaiting)
-
-    asked = turn("asked", used=[ISSUE], awaiting=True)
-    outcome, _ = drive(flow, [asked, None, turn("done"), None])
-
-    assert outcome == Succeeded()
-    assert seen[-2:] == [True, False]

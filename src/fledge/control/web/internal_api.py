@@ -160,7 +160,7 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
             await record(f"failed: {error}")
             return ToolCallOut(text=error, is_error=True)
         await record(f"succeeded: {result.text}")
-        return ToolCallOut(text=result.text, awaiting=result.awaiting)
+        return ToolCallOut(text=result.text)
 
     @router.post("/result", status_code=status.HTTP_204_NO_CONTENT)
     async def report_result(

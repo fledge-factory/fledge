@@ -19,9 +19,6 @@ from fledge import engine
 class ToolResult:
     text: str
     """What the agent is told the call did."""
-    awaiting: bool = False
-    """The tool asked a person something. The agent's turn ends, so that the
-    session can wait for the answer."""
 
 
 @dataclass(frozen=True)

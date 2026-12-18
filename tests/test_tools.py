@@ -4,7 +4,6 @@ import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import StringIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -43,14 +42,6 @@ def posting_tool() -> Tool:
         description="Post to the thread.",
         thread=Thread("dev", 5),
     )
-
-
-def ask_tool() -> Tool:
-    schema: dict[str, JsonValue] = {
-        "type": "object",
-        "properties": {"question": {"type": "string"}},
-    }
-    return Tool("ask", "Ask a person.", schema, "linear.issue:7", "unused:unused", {})
 
 
 def test_bind_asks_the_agent_only_for_the_parameters_that_are_not_bound() -> None:
@@ -157,7 +148,7 @@ def converse(
 def test_the_server_speaks_mcp_as_claude_code_does(
     tmp_path: Path, control_plane: StubControlPlane
 ) -> None:
-    control_plane.answers.append((200, {"text": "posted", "awaiting": False}))
+    control_plane.answers.append((200, {"text": "posted"}))
 
     replies = converse(
         tmp_path,
@@ -222,7 +213,7 @@ def test_the_server_speaks_mcp_as_claude_code_does(
             {"name": "post", "arguments": {"body": "hi"}},
         )
     ]
-    assert toolserver.calls(tmp_path) == [Called("post", PULL, awaiting=False)]
+    assert toolserver.calls(tmp_path) == [Called("post", PULL)]
 
 
 def test_the_server_offers_its_latest_protocol_to_a_client_it_does_not_know(
@@ -286,43 +277,3 @@ def test_a_failed_or_refused_call_is_an_error_to_the_agent_and_is_not_counted(
     ]
     assert len(control_plane.requests) == 2
     assert toolserver.calls(tmp_path) == []
-
-
-def test_after_a_tool_awaits_a_person_the_server_runs_no_more_tools(
-    tmp_path: Path, control_plane: StubControlPlane
-) -> None:
-    control_plane.answers.append((200, {"text": "asked ann", "awaiting": True}))
-
-    replies = converse(
-        tmp_path,
-        control_plane,
-        [ask_tool(), posting_tool()],
-        [
-            request(1, "tools/call", name="ask", arguments={"question": "tabs?"}),
-            request(2, "tools/call", name="post", arguments={"body": "hi"}),
-        ],
-    )
-
-    [(asked, asked_failed), (posted, post_failed)] = call_results(replies)
-    assert asked.startswith("asked ann\n\nEnd your turn now.")
-    assert not asked_failed
-    assert posted.startswith("No tool was run")
-    assert post_failed
-    assert len(control_plane.requests) == 1
-    assert toolserver.calls(tmp_path) == [
-        Called("ask", "linear.issue:7", awaiting=True)
-    ]
-
-
-def test_the_hook_ends_the_turn_only_once_a_tool_awaits_a_person(
-    tmp_path: Path,
-) -> None:
-    toolserver.record_call(tmp_path, Called("post", PULL, awaiting=False))
-    quiet = StringIO()
-    toolserver.stop_if_awaiting(tmp_path, quiet)
-    toolserver.record_call(tmp_path, Called("ask", "linear.issue:7", awaiting=True))
-    stopping = StringIO()
-    toolserver.stop_if_awaiting(tmp_path, stopping)
-
-    assert quiet.getvalue() == ""
-    assert json.loads(stopping.getvalue())["continue"] is False

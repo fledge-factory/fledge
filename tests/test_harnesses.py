@@ -1,5 +1,4 @@
 import json
-import shlex
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -249,9 +248,7 @@ def test_claude_loads_the_tool_server_for_a_turn_with_tools(
             "fledge": {"type": "stdio", "command": server[0], "args": server[1:]}
         }
     }
-    [hook] = json.loads(str(argv[argv.index("--settings") + 1]))["hooks"]["PostToolUse"]
-    assert hook["matcher"] == "mcp__fledge__.*"
-    assert shlex.split(hook["hooks"][0]["command"]) == [*server, "--stop-if-awaiting"]
+    assert "--settings" not in argv
     # What the server started by that command would offer.
     [written] = json.loads((turn.state_dir / "fledge_tools.json").read_text())
     assert written["name"] == "comment"

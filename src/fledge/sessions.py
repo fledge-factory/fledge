@@ -37,8 +37,6 @@ class Session:
     since: datetime | None = None
     """When `run` last returned. The next `run` asks its check for feedback
     from then on, so nothing given in between is missed."""
-    awaiting: bool = False
-    """Whether the latest turn ended because a tool asked a person something."""
 
     def connect(self, *handles: Handle) -> None:
         self.handles.extend(handles)
@@ -78,7 +76,6 @@ class Session:
         output = self.agent.turn(
             text, self.repo, schema, [handle.key for handle in self.handles], tools
         )
-        self.awaiting = output.awaiting
         answered.update(output.delivered)
         if returns is None:
             answered.difference_update(output.used)

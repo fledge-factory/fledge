@@ -82,7 +82,7 @@ class FakeHarness:
         number = len(TURNS)
         if number == self.calls_on_turn:
             for tool in turn.tools:
-                called = Called(tool.name, tool.handle, awaiting=tool.name == "ask")
+                called = Called(tool.name, tool.handle)
                 toolserver.record_call(turn.state_dir, called)
         if number == self.fails_on_turn:
             raise RuntimeError(f"turn {number} failed")
@@ -125,14 +125,12 @@ def turn_output(
     delivered: Sequence[str] = (),
     *,
     used: Sequence[str] = (),
-    awaiting: bool = False,
 ) -> dict[str, JsonValue]:
     return {
         "message": message,
         "structured": structured,
         "delivered": list(delivered),
         "used": list(used),
-        "awaiting": awaiting,
     }
 
 
@@ -470,17 +468,3 @@ def test_run_turn_counts_only_the_calls_of_its_own_turns(ctx: FakeContext) -> No
 
     assert first == turn_output("done 1", used=["github.pull_request:5"])
     assert second == turn_output("done 2")
-
-
-def test_run_turn_ends_when_a_tool_awaits_a_person(ctx: FakeContext) -> None:
-    ctx.pending_guidance = [[comment("add tests")]]
-    args = turn_args(ctx.workspace, "start") | {
-        "agent": calling_agent(1),
-        "tools": [tool_json("ask", "linear.issue:7")],
-    }
-
-    output = run_turn.execute(ctx, args)
-
-    assert output == turn_output("done 1", used=["linear.issue:7"], awaiting=True)
-    assert len(TURNS) == 1
-    assert ctx.claims == []

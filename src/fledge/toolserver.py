@@ -12,7 +12,7 @@ import logging
 import os
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TextIO
 from uuid import UUID
@@ -33,8 +33,6 @@ PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 """The MCP revisions the server answers, newest first. What it uses of the
 protocol is the same in all of them."""
 
-STOP_IF_AWAITING = "--stop-if-awaiting"
-
 # A tool reaches an outside service from the control plane, which can take
 # longer than the default read timeout.
 CALL_TIMEOUT_SECONDS = 120.0
@@ -47,10 +45,6 @@ _INVALID_REQUEST = -32600
 _METHOD_NOT_FOUND = -32601
 _INVALID_PARAMS = -32602
 
-_AWAITING_NOTE = (
-    "End your turn now. The answer will be given to you in a later message."
-)
-
 _TOOLS: TypeAdapter[list[Tool]] = TypeAdapter(list[Tool])
 
 
@@ -60,7 +54,6 @@ class Called:
 
     name: str
     handle: str
-    awaiting: bool
 
 
 _CALLED: TypeAdapter[Called] = TypeAdapter(Called)
@@ -113,7 +106,6 @@ class Server:
     call: Callable[[str, dict[str, JsonValue]], ToolCallOut]
     """Asks the control plane to run a tool."""
     record: Callable[[Called], None]
-    awaiting: bool = field(default=False, init=False)
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
         """Answer each request on `stdin` until it closes."""
@@ -180,11 +172,6 @@ class Server:
         tool = next((tool for tool in self.tools if tool.name == name), None)
         if tool is None:
             return _content(f"this turn has no tool named {name!r}", is_error=True)
-        if self.awaiting:
-            return _content(
-                f"No tool was run: a person has been asked something. {_AWAITING_NOTE}",
-                is_error=True,
-            )
         try:
             out = self.call(name, arguments)
         except httpx.HTTPStatusError as err:
@@ -199,10 +186,8 @@ class Server:
             )
         if out.is_error:
             return _content(out.text, is_error=True)
-        self.record(Called(name, tool.handle, out.awaiting))
-        self.awaiting = out.awaiting
-        text = f"{out.text}\n\n{_AWAITING_NOTE}" if out.awaiting else out.text
-        return _content(text, is_error=False)
+        self.record(Called(name, tool.handle))
+        return _content(out.text, is_error=False)
 
 
 def _content(text: str, *, is_error: bool) -> dict[str, JsonValue]:
@@ -219,25 +204,8 @@ def _error(
     }
 
 
-def stop_if_awaiting(state_dir: Path, stdout: TextIO) -> None:
-    """What a harness's after-tool hook runs: if a call since `clear_calls` is
-    waiting for a person, write the JSON that tells Claude Code to end the turn."""
-    if any(called.awaiting for called in calls(state_dir)):
-        stdout.write(
-            json.dumps(
-                {
-                    "continue": False,
-                    "stopReason": "A tool is waiting for a person's answer.",
-                }
-            )
-        )
-
-
 def main(argv: Sequence[str]) -> int:
     state_dir = Path(argv[0])
-    if list(argv[1:]) == [STOP_IF_AWAITING]:
-        stop_if_awaiting(state_dir, sys.stdout)
-        return 0
     tools = _TOOLS.validate_json((state_dir / _TOOLS_FILE).read_bytes())
     step_run_id = UUID(os.environ[STEP_RUN_ID_ENV])
     headers = {"Authorization": f"Bearer {os.environ[STEP_TOKEN_ENV]}"}
