@@ -1033,6 +1033,7 @@ async def test_a_wait_and_a_step_are_in_flight_together_and_guidance_answers_the
                 "author": "a person overseeing this work",
                 "body": "use tabs",
                 "handle": TICKET,
+                "sender": None,
             }
         ],
     }
