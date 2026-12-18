@@ -24,6 +24,7 @@ from fledge.engine import (
     step,
     workflow,
 )
+from fledge.handles import Event
 from fledge.harnesses import Usage
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
@@ -103,7 +104,7 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.logs.append(message)
 
-    def claim_guidance(self) -> list[str]:
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
         return []
 
     def record_usage(self, agent: str, usage: Usage) -> None:

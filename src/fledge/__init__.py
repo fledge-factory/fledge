@@ -17,12 +17,16 @@ from fledge.checks import (
 )
 from fledge.core import Repo, Run, Sandbox, Service, StepContext, WorkItem
 from fledge.engine import RunStopped, StepFailed, step, workflow
+from fledge.handles import Event, Handle
+from fledge.sessions import Session
 
 __all__ = [
     "Agent",
     "Check",
+    "Event",
     "Feedback",
     "FeedbackItem",
+    "Handle",
     "Passed",
     "Pending",
     "Repo",
@@ -32,6 +36,7 @@ __all__ = [
     "RunStopped",
     "Sandbox",
     "Service",
+    "Session",
     "StepContext",
     "StepFailed",
     "Stopped",

@@ -3,7 +3,7 @@
 Routes, all under the bearer token in STEP_TOKEN_ENV:
     GET  /internal/step-runs/{id}                  returns StepRunContext
     POST /internal/step-runs/{id}/events           body EventsIn
-    POST /internal/step-runs/{id}/guidance/claim   returns GuidanceClaim
+    POST /internal/step-runs/{id}/guidance/claim   body GuidanceClaimIn, returns GuidanceClaim
     POST /internal/step-runs/{id}/result           body StepResult
     POST /internal/step-runs/{id}/usage            body UsageIn
     POST /internal/step-runs/{id}/merged           body MergedIn
@@ -17,6 +17,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, JsonValue
 
 from fledge.core import PullRequestState, WorkItem
+from fledge.handles import Event
 
 API_URL_ENV = "FLEDGE_API_URL"
 STEP_RUN_ID_ENV = "FLEDGE_STEP_RUN_ID"
@@ -48,8 +49,13 @@ class EventsIn(BaseModel):
     events: list[EventIn]
 
 
+class GuidanceClaimIn(BaseModel):
+    handles: list[str]
+    """The handles the claiming session is connected to."""
+
+
 class GuidanceClaim(BaseModel):
-    bodies: list[str]
+    events: list[Event]
 
 
 class StepResult(BaseModel):

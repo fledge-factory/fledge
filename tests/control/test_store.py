@@ -18,6 +18,7 @@ from fledge.control.store import (
 )
 from fledge.core import WorkItem
 from fledge.engine import CallKind
+from fledge.handles import Event
 from fledge.triggers import Source
 
 pytestmark = pytest.mark.anyio
@@ -263,30 +264,57 @@ async def test_events_after_cursor(store: Store) -> None:
 async def test_guidance(store: Store) -> None:
     run = await make_run(store)
 
-    web = await store.add_guidance(run.id, "web", "alice", "use the v2 API")
+    issue = "github.issue:1"
+    web = await store.add_guidance(
+        run.id, Event("web", "w1", "comment", "alice", "use the v2 API")
+    )
     assert web is not None
-    assert await store.add_guidance(run.id, "web", "alice", "use the v2 API")
-    comment = await store.add_guidance(run.id, "trigger", "bob", "add tests", "c1")
-    assert comment is not None
-    assert comment.external_id == "c1"
-    assert await store.add_guidance(run.id, "trigger", "bob", "again", "c1") is None
+    comment = Event(issue, "c1", "comment", "bob", "add tests", ref="c1")
+    stored = await store.add_guidance(run.id, comment)
+    assert stored is not None
+    assert stored.event == comment
+    again = Event(issue, "c1", "comment", "bob", "again")
+    assert await store.add_guidance(run.id, again) is None
+    # The same id on another handle is another event.
+    assert await store.add_guidance(
+        run.id, Event("web", "c1", "comment", "alice", "and lint")
+    )
 
-    claimed = await store.claim_guidance(run.id)
-    assert [g.body for g in claimed] == [
-        "use the v2 API",
-        "use the v2 API",
-        "add tests",
-    ]
+    claimed = await store.claim_guidance(run.id, [])
+    assert [g.body for g in claimed] == ["use the v2 API", "add tests", "and lint"]
     assert all(g.delivered_at is not None for g in claimed)
-    assert await store.claim_guidance(run.id) == []
+    assert await store.claim_guidance(run.id, []) == []
 
-    late = await store.add_guidance(run.id, "web", "alice", "also update docs")
+    late = await store.add_guidance(
+        run.id, Event("web", "w2", "comment", "alice", "also update docs")
+    )
     assert late is not None
-    assert [g.id for g in await store.claim_guidance(run.id)] == [late.id]
+    assert [g.id for g in await store.claim_guidance(run.id, [])] == [late.id]
 
     history = await store.list_guidance(run.id)
     assert [g.id for g in history] == [*(g.id for g in claimed), late.id]
     assert all(g.delivered_at is not None for g in history)
+
+
+async def test_guidance_on_a_connected_handle_goes_only_to_its_session(
+    store: Store,
+) -> None:
+    run = await make_run(store)
+    issue, pull = "linear.issue:1", "github.pull_request:2"
+    await store.add_guidance(run.id, Event(issue, "c1", "comment", "ann", "on issue"))
+    await store.add_guidance(run.id, Event("web", "w1", "comment", "bob", "on web"))
+
+    # Connecting is recorded by the session's first claim.
+    assert [g.body for g in await store.claim_guidance(run.id, [pull])] == [
+        "on issue",
+        "on web",
+    ]
+
+    await store.add_guidance(run.id, Event(pull, "c2", "comment", "ann", "on pull"))
+    await store.add_guidance(run.id, Event("web", "w2", "comment", "bob", "more web"))
+    assert [g.body for g in await store.claim_guidance(run.id, [])] == ["more web"]
+    assert [g.body for g in await store.claim_guidance(run.id, [issue])] == []
+    assert [g.body for g in await store.claim_guidance(run.id, [pull])] == ["on pull"]
 
 
 async def test_search_runs_pages_both_ways(store: Store) -> None:

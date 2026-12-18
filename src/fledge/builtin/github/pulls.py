@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, overload
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter
@@ -31,6 +31,7 @@ from fledge.checks import (
 from fledge.core import PullRequestState, Repo, StepContext, WorkItem
 from fledge.engine import RunStopped, step
 from fledge.git import clone, git
+from fledge.sessions import Session
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +70,22 @@ mutation($id: ID!) {
 
 @dataclass(frozen=True)
 class PullRequest:
+    """A pull request, and a handle a session can be connected to."""
+
     repo: Repo
     number: int
     url: str
     """The pull request's page on GitHub."""
+
+    @property
+    def key(self) -> str:
+        return f"github.pull_request:{self.url}"
+
+    def after_turn(self, session: Session) -> None:
+        push(session.agent, self)
+
+    def respond(self, message: str) -> None:
+        comment(self, message)
 
 
 class _Head(BaseModel):
@@ -297,8 +310,27 @@ def verify_pushed(ctx: StepContext, repo: Repo) -> None:
     ctx.log(f"verified {repo.branch} is pushed")
 
 
-def open_pull_request(agent: Agent, repo: Repo, *, draft: bool = False) -> PullRequest:
-    """Have the agent push its branch and open a pull request, then find it."""
+@overload
+def open_pull_request(
+    agent: Agent, repo: Repo, *, draft: bool = False
+) -> PullRequest: ...
+
+
+@overload
+def open_pull_request(agent: Session, *, draft: bool = False) -> PullRequest: ...
+
+
+def open_pull_request(
+    agent: Agent | Session, repo: Repo | None = None, *, draft: bool = False
+) -> PullRequest:
+    """Have the agent push its branch and open a pull request, then find it.
+
+    Given a session, the agent and the repository are the session's.
+    """
+    if isinstance(agent, Session):
+        agent, repo = agent.agent, agent.repo
+    elif repo is None:
+        raise TypeError("open_pull_request needs the repository the agent worked in")
     ticket_url = engine.current_run().work.url
     agent.prompt(_open_prompt(repo, ticket_url, draft=draft), repo)
     return verify_opened(repo)
@@ -703,7 +735,7 @@ def review_verdict(
         ),
         key=lambda found: found[0],
     )
-    items = [FeedbackItem(login, body) for _, login, body in human]
+    items = [FeedbackItem(login, body, pr.key) for _, login, body in human]
     if state.mergeable is False:
         items.append(_conflict_feedback(pr))
     items += _ci(client, pr, state.head.sha).failures

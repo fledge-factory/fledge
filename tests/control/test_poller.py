@@ -10,6 +10,7 @@ from fledge.control.settings import Settings
 from fledge.control.snapshots import TriggerBinding
 from fledge.control.store import Store, WorkflowRef
 from fledge.core import WorkItem
+from fledge.handles import Event
 from fledge.triggers import Comment, Source
 
 pytestmark = pytest.mark.anyio
@@ -51,6 +52,7 @@ CONFIG = Settings(image="fledge:test", api_url="http://fledge:8000", docker_netw
 
 
 SNAPSHOT_HASH = "snapshot-under-test"
+HANDLE = "test.issue:1"
 
 
 def bind(name: str, trigger: FakeTrigger) -> dict[str, TriggerBinding]:
@@ -98,9 +100,9 @@ async def test_comments_on_active_runs_become_guidance_once(store: Store) -> Non
     await poller.poll_once()
 
     guidance = await store.list_guidance(run.id)
-    assert [(g.source, g.external_id, g.author, g.body) for g in guidance] == [
-        ("trigger", "c1", "ann", "use the v2 API"),
-        ("trigger", "c2", "bob", "and add a test"),
+    assert [g.event for g in guidance] == [
+        Event(HANDLE, "c1", "comment", "ann", "use the v2 API", ref="c1"),
+        Event(HANDLE, "c2", "comment", "bob", "and add a test", ref="c2"),
     ]
     assert trigger.guidance_calls[-1] == ("1", run.created_at)
 

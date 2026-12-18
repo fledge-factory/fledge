@@ -1,7 +1,7 @@
 import gzip
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,12 +33,14 @@ from fledge.checks import Feedback, FeedbackItem, Passed, Pending, Stopped, unti
 from fledge.control.store import CallRow
 from fledge.core import PullRequestState, Repo, Run, WorkItem
 from fledge.engine import PendingCall, workflow
+from fledge.handles import Event
 from fledge.harnesses import Harness, Turn, TurnResult, Usage
 
 CREDENTIAL = "ghp_test_credential"
 REPO = "/repos/acme/api"
 SHA = "a" * 40
 SINCE = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+PR_KEY = "github.pull_request:https://github.com/acme/api/pull/5"
 AFTER_GRACE = SINCE + timedelta(minutes=10)
 BEFORE = "2026-11-01T11:59:00Z"
 AFTER = "2026-11-01T12:01:00Z"
@@ -124,7 +126,7 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.logs.append(message)
 
-    def claim_guidance(self) -> list[str]:
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
         return []
 
     def record_usage(self, agent: str, usage: Usage) -> None:
@@ -1069,7 +1071,7 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
         pytest.param(FakeGitHub(), Pending(), id="nothing-new"),
         pytest.param(
             FakeGitHub(issue_comments=[issue_comment("alice", "Rename it", AFTER)]),
-            Feedback([FeedbackItem("alice", "Rename it")]),
+            Feedback([FeedbackItem("alice", "Rename it", PR_KEY)]),
             id="new-human-comment",
         ),
         pytest.param(
@@ -1090,8 +1092,8 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
             ),
             Feedback(
                 [
-                    FeedbackItem("fledge-bot", "On src/app.py line 4:\nRename"),
-                    FeedbackItem("fledge-bot", "Add a docstring"),
+                    FeedbackItem("fledge-bot", "On src/app.py line 4:\nRename", PR_KEY),
+                    FeedbackItem("fledge-bot", "Add a docstring", PR_KEY),
                 ]
             ),
             id="token-owner-comments-count",
@@ -1119,8 +1121,8 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
             ),
             Feedback(
                 [
-                    FeedbackItem("bob", "Changes requested."),
-                    FeedbackItem("dave", "Nice, one nit"),
+                    FeedbackItem("bob", "Changes requested.", PR_KEY),
+                    FeedbackItem("dave", "Nice, one nit", PR_KEY),
                 ]
             ),
             id="reviews",
@@ -1135,8 +1137,8 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
             ),
             Feedback(
                 [
-                    FeedbackItem("bob", "On src/app.py line 12:\nOff by one"),
-                    FeedbackItem("bob", "On src/app.py line 3:\nOutdated"),
+                    FeedbackItem("bob", "On src/app.py line 12:\nOff by one", PR_KEY),
+                    FeedbackItem("bob", "On src/app.py line 3:\nOutdated", PR_KEY),
                 ]
             ),
             id="review-comments-name-file-and-line",
@@ -1149,8 +1151,8 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
             ),
             Feedback(
                 [
-                    FeedbackItem("bob", "first"),
-                    FeedbackItem("alice", "second"),
+                    FeedbackItem("bob", "first", PR_KEY),
+                    FeedbackItem("alice", "second", PR_KEY),
                     FeedbackItem(
                         "ci",
                         "ci concluded failure.\n\n"
@@ -1318,6 +1320,64 @@ def test_open_pull_request_and_push_prompt_the_agent_then_verify(
     assert isinstance(push_prompt, str)
     assert "fledge/abc" in push_prompt
     assert "merge" in push_prompt
+
+
+def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
+    tmp_path: Path,
+) -> None:
+    repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
+    pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+
+    @workflow(trigger=GitHubIssues("acme/api", "fledge"))
+    def refine(run: Run) -> None:
+        session = implementer.session(repo)
+        opened = open_pull_request(session, draft=True)
+        session.connect(opened)
+        session.run(until=merged(opened), max_rounds=3)
+
+    run = Run(uuid4(), WORK)
+    review: JsonValue = {
+        "kind": "feedback",
+        "items": [
+            {"author": "alice", "body": "Rename it", "handle": PR_KEY},
+            {"author": "ci", "body": "tests fail", "handle": None},
+        ],
+    }
+    results: list[JsonValue] = [
+        {"message": "Opened it.", "structured": None},
+        {"repo": repo_json(repo), "number": 5, "url": pr.url},
+        review,
+        {"message": "Renamed it.", "structured": None},
+        {"message": "Pushed.", "structured": None},
+        None,
+        None,
+        {"kind": "passed"},
+    ]
+    journal: list[CallRow] = []
+    calls: list[PendingCall] = []
+    for result in results:
+        outcome = engine.replay(refine, run, SINCE, journal)
+        assert isinstance(outcome, engine.Suspended)
+        calls.append(outcome.call)
+        journal.append(entry(run, outcome.call, result))
+
+    assert engine.replay(refine, run, SINCE, journal) == engine.Succeeded()
+    assert [(c.kind, c.name) for c in calls] == [
+        ("step", "implementer"),
+        ("step", "verify_opened"),
+        ("wait", "merged"),
+        ("step", "implementer"),
+        ("step", "implementer"),
+        ("step", "verify_pushed"),
+        ("step", "comment"),
+        ("wait", "merged"),
+    ]
+    open_prompt = calls[0].args["prompt"]
+    assert isinstance(open_prompt, str)
+    assert "--draft" in open_prompt
+    assert list(calls[2].handles) == [PR_KEY]
+    assert calls[3].args["handles"] == [PR_KEY]
+    assert calls[6].args == {"pr": pr_json(repo), "body": "Renamed it.", "key": None}
 
 
 def test_open_pull_request_without_draft_does_not_ask_for_one(tmp_path: Path) -> None:

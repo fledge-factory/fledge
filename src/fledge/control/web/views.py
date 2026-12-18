@@ -860,7 +860,7 @@ def _guidance_list(guidance: Sequence[GuidanceOut], *, oob: bool) -> Element:
     return ul("#guidance", hx_swap_oob="true" if oob else False)[
         (
             li[
-                span(".mono.muted")[f"{item.author}/{item.source}"],
+                span(".mono.muted")[f"{item.author}/{item.handle}"],
                 " ",
                 item.body,
                 " ",
