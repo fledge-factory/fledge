@@ -1,7 +1,8 @@
 """The internal API route that runs a tool for a step container."""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -9,12 +10,13 @@ import pytest
 from pydantic import JsonValue, TypeAdapter
 
 from fledge import engine
-from fledge.agents import run_turn
+from fledge.agents import Agent, run_turn
 from fledge.builtin.github import api
 from fledge.builtin.github.pulls import PullRequest
 from fledge.control.store import CallRow, Store, WorkflowRef, hash_token
 from fledge.control.web.app import create_app
 from fledge.core import Repo, WorkItem
+from fledge.harnesses import Turn, TurnResult
 from fledge.tools import Tool
 from fledge.triggers import Source
 from fledge.workflows import snapshot_hash
@@ -28,6 +30,15 @@ PULL = PullRequest(
     5,
     "https://github.com/acme/api/pull/5",
 )
+
+
+@dataclass(frozen=True)
+class UnusedHarness:
+    def run_turn(self, turn: Turn, on_event: Callable[[str], None]) -> TurnResult:
+        raise NotImplementedError
+
+
+SESSION = Agent("fixer", UnusedHarness()).session(PULL.repo)
 SNAPSHOT_FILES = {
     "flow.py": """\
 from fledge import Run, workflow
@@ -136,7 +147,7 @@ async def tool_events(store: Store, step: CallRow) -> list[str]:
 async def test_a_call_runs_the_tool_on_the_pull_request_it_is_bound_to(
     client: httpx.AsyncClient, store: Store, github: list[tuple[str, str, JsonValue]]
 ) -> None:
-    step = await turn_step(store, list(PULL.tools()))
+    step = await turn_step(store, list(PULL.tools(SESSION)))
 
     response = await call(client, step, "comment", {"body": "Pushed a fix."})
 
@@ -150,7 +161,7 @@ async def test_a_call_runs_the_tool_on_the_pull_request_it_is_bound_to(
         (
             GITHUB_CREDENTIAL,
             "/repos/acme/api/issues/5/comments",
-            {"body": "Pushed a fix.\n\n<!-- fledge -->"},
+            {"body": "Pushed a fix.\n\n<!-- fledge-agent:fixer -->"},
         )
     ]
     assert await tool_events(store, step) == [
@@ -162,7 +173,7 @@ async def test_a_call_runs_the_tool_on_the_pull_request_it_is_bound_to(
 async def test_a_call_cannot_change_what_the_tool_is_bound_to(
     client: httpx.AsyncClient, store: Store, github: list[tuple[str, str, JsonValue]]
 ) -> None:
-    step = await turn_step(store, list(PULL.tools()))
+    step = await turn_step(store, list(PULL.tools(SESSION)))
     other = TypeAdapter(PullRequest).dump_python(PULL, mode="json") | {"number": 6}
 
     response = await call(client, step, "comment", {"body": "hi", "pr": other})

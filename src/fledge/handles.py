@@ -53,6 +53,6 @@ class Handle(Protocol):
         """Post the session's reply to feedback that came from this handle."""
         ...
 
-    def tools(self) -> "Sequence[Tool]":
+    def tools(self, session: "Session") -> "Sequence[Tool]":
         """What the session's agent can do on this handle during a turn."""
         ...

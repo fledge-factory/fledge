@@ -69,7 +69,8 @@ class FakeHandle:
     tool: str | None = None
     """The name of the one tool the handle gives, if it gives any."""
 
-    def tools(self) -> Sequence[Tool]:
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
         if self.tool is None:
             return []
         return [
@@ -333,7 +334,10 @@ def test_a_turn_is_given_the_tools_of_the_sessions_handles() -> None:
     [tool] = TypeAdapter(list[Tool]).validate_python(connected.args["tools"])
     assert (tool.name, tool.handle) == ("comment", PULL)
     assert tool.input_schema["required"] == ["body"]
-    assert tool.bound["pr"] == TypeAdapter(PullRequest).dump_python(pull, mode="json")
+    assert tool.bound == {
+        "pr": TypeAdapter(PullRequest).dump_python(pull, mode="json"),
+        "agent": "fixer",
+    }
 
 
 def test_a_session_refuses_two_tools_of_the_same_name() -> None:
@@ -366,10 +370,10 @@ def test_the_final_message_is_not_posted_where_the_agent_used_a_tool() -> None:
     _, with_tool = drive(flow, [turn("done", answered, used=[PULL]), None, None, None])
     _, without = drive(flow, [turn("done", answered), None, None, None, None])
 
-    assert replies(with_tool) == [("acted", ISSUE, "reply: done")]
+    assert replies(with_tool) == [("acted", ISSUE, "reply from fixer: done")]
     assert replies(without) == [
-        ("acted", ISSUE, "reply: done"),
-        ("acted", PULL, "reply: done"),
+        ("acted", ISSUE, "reply from fixer: done"),
+        ("acted", PULL, "reply from fixer: done"),
     ]
 
 

@@ -95,7 +95,7 @@ class PullRequest:
     def respond(self, session: Session, message: str) -> None:
         comment(self, message, agent=session.agent.name)
 
-    def tools(self) -> Sequence[Tool]:
+    def tools(self, session: Session) -> Sequence[Tool]:
         return [
             bind(
                 comment_tool,
@@ -107,6 +107,7 @@ class PullRequest:
                     "following the pull request something."
                 ),
                 pr=self,
+                agent=session.agent.name,
             )
         ]
 
@@ -527,10 +528,13 @@ def comment(
     ctx.log(f"commented on {pr.url}")
 
 
-def comment_tool(pr: PullRequest, body: str) -> ToolResult:
-    """The pull request's `comment` tool. It runs in the control plane."""
+def comment_tool(pr: PullRequest, agent: str, body: str) -> ToolResult:
+    """The pull request's `comment` tool. It runs in the control plane.
+
+    `agent` is the name of the agent whose session was given the tool.
+    """
     with api.client(api.token()) as client:
-        post_comment(client, pr, body, None)
+        post_comment(client, pr, body, None, agent)
     return ToolResult(f"commented on {pr.url}")
 
 

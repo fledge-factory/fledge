@@ -69,7 +69,7 @@ class Session:
             text = prompt
             answered = set()
         schema = None if returns is None else TypeAdapter(returns).json_schema()
-        tools = [tool for handle in self.handles for tool in handle.tools()]
+        tools = [tool for handle in self.handles for tool in handle.tools(self)]
         names = [tool.name for tool in tools]
         if len(set(names)) != len(names):
             raise ValueError(

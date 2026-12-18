@@ -124,7 +124,8 @@ class _Ticket:
     def respond(self, session: Session, message: str) -> None:
         del session, message
 
-    def tools(self) -> Sequence[Tool]:
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
         return ()
 
 
