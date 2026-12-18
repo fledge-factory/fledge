@@ -12,6 +12,7 @@ from fledge.harnesses import Usage
 from fledge.wire import (
     EventsIn,
     GuidanceClaim,
+    GuidanceClaimIn,
     MergedIn,
     PullRequestIn,
     StepResult,
@@ -79,9 +80,10 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
     @router.post("/guidance/claim")
     async def claim_guidance(
         step_run: Annotated[CallRow, Depends(authorized_step_run)],
+        body: GuidanceClaimIn,
     ) -> GuidanceClaim:
-        claimed = await store.claim_guidance(step_run.run_id)
-        return GuidanceClaim(bodies=[guidance.body for guidance in claimed])
+        claimed = await store.claim_guidance(step_run.run_id, body.handles)
+        return GuidanceClaim(events=[guidance.event for guidance in claimed])
 
     @router.post("/usage", status_code=status.HTTP_204_NO_CONTENT)
     async def record_usage(

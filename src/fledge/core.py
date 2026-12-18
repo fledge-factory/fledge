@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
+from fledge.handles import Event
 from fledge.harnesses import Usage
 
 PullRequestState = Literal["draft", "open", "merged", "closed"]
@@ -84,8 +85,10 @@ class StepContext(Protocol):
 
     def agent_event(self, message: str) -> None: ...
 
-    def claim_guidance(self) -> list[str]:
-        """Undelivered guidance for the run. Claiming marks it delivered."""
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+        """Undelivered guidance for a session connected to `handles`: what
+        came from them, and from handles no session is connected to.
+        Claiming marks it delivered."""
         ...
 
     def record_usage(self, agent: str, usage: Usage) -> None:

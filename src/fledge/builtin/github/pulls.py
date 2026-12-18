@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, overload
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter
@@ -31,6 +31,8 @@ from fledge.checks import (
 from fledge.core import PullRequestState, Repo, StepContext, WorkItem
 from fledge.engine import RunStopped, step
 from fledge.git import clone, git
+from fledge.handles import work_item_key
+from fledge.sessions import Session
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +50,10 @@ interval, so a run moves on soon after CI finishes; `merged`, which makes more
 requests per poll and waits on people, keeps the control plane's interval."""
 
 LOG_TAIL_LINES = 50
+
+PULL_REQUEST_KIND = "github.pull_request"
+"""The source kind of the pull requests trigger, and the prefix of a pull
+request's handle key."""
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
@@ -69,10 +75,24 @@ mutation($id: ID!) {
 
 @dataclass(frozen=True)
 class PullRequest:
+    """A pull request, and a handle a session can be connected to."""
+
     repo: Repo
     number: int
     url: str
     """The pull request's page on GitHub."""
+
+    @property
+    def key(self) -> str:
+        # The same key the pull requests trigger's work item has, so comments
+        # that trigger polls reach a session connected to this pull request.
+        return work_item_key(PULL_REQUEST_KIND, str(self.number))
+
+    def after_turn(self, session: Session) -> None:
+        push(session.agent, self)
+
+    def respond(self, message: str) -> None:
+        comment(self, message)
 
 
 class _Head(BaseModel):
@@ -297,8 +317,27 @@ def verify_pushed(ctx: StepContext, repo: Repo) -> None:
     ctx.log(f"verified {repo.branch} is pushed")
 
 
-def open_pull_request(agent: Agent, repo: Repo, *, draft: bool = False) -> PullRequest:
-    """Have the agent push its branch and open a pull request, then find it."""
+@overload
+def open_pull_request(
+    agent: Agent, repo: Repo, *, draft: bool = False
+) -> PullRequest: ...
+
+
+@overload
+def open_pull_request(agent: Session, *, draft: bool = False) -> PullRequest: ...
+
+
+def open_pull_request(
+    agent: Agent | Session, repo: Repo | None = None, *, draft: bool = False
+) -> PullRequest:
+    """Have the agent push its branch and open a pull request, then find it.
+
+    Given a session, the agent and the repository are the session's.
+    """
+    if isinstance(agent, Session):
+        agent, repo = agent.agent, agent.repo
+    elif repo is None:
+        raise TypeError("open_pull_request needs the repository the agent worked in")
     ticket_url = engine.current_run().work.url
     agent.prompt(_open_prompt(repo, ticket_url, draft=draft), repo)
     return verify_opened(repo)
@@ -703,7 +742,7 @@ def review_verdict(
         ),
         key=lambda found: found[0],
     )
-    items = [FeedbackItem(login, body) for _, login, body in human]
+    items = [FeedbackItem(login, body, pr.key) for _, login, body in human]
     if state.mergeable is False:
         items.append(_conflict_feedback(pr))
     items += _ci(client, pr, state.head.sha).failures

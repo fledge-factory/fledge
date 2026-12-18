@@ -10,12 +10,15 @@ from pydantic import Field, JsonValue, TypeAdapter
 from fledge import engine
 from fledge.core import NO_SANDBOX, PullRequestState, Run, Sandbox, StepContext
 from fledge.engine import RunStopped, Step
+from fledge.handles import Event
 
 
 @dataclass(frozen=True)
 class FeedbackItem:
     author: str
     body: str
+    handle: str | None = None
+    """The key of the handle it came from, if a reply can be posted there."""
 
 
 # The `kind` fields let a verdict be told apart once it is stored as JSON.
@@ -88,10 +91,13 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def guidance_verdict(bodies: Sequence[str]) -> JsonValue:
+def guidance_verdict(events: Sequence[Event]) -> JsonValue:
     """What a wait records when a person sent guidance while the run was in it."""
     feedback = Feedback(
-        [FeedbackItem("a person overseeing this work", b) for b in bodies]
+        [
+            FeedbackItem("a person overseeing this work", event.body, event.handle)
+            for event in events
+        ]
     )
     dumped: JsonValue = _SETTLED.dump_python(feedback, mode="json")
     return dumped

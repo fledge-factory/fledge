@@ -13,9 +13,15 @@ from fledge.agents import Review, run_turn
 from fledge.control.store import CallRow, RunRow, Store, WorkflowRef, hash_token
 from fledge.control.web.app import create_app
 from fledge.core import WorkItem
+from fledge.handles import Event
 from fledge.triggers import Source
 
 pytestmark = pytest.mark.anyio
+
+
+def web_event(body: str, external_id: str, author: str = "web") -> Event:
+    return Event("web", external_id, "comment", author, body)
+
 
 UNTRUSTED_TITLE = "<script>alert(1)</script>"
 SNAPSHOT_FILES = {"ticket_to_pr.py": "# workflow source"}
@@ -134,9 +140,11 @@ async def test_get_run_includes_steps_and_guidance(
     run = await make_run(store)
     step, _ = await make_step(store, run)
     await store.finish_call(step.id, "succeeded", {"branch": "fledge/1"})
-    await store.add_guidance(run.id, "web", "web", "first")
-    await store.claim_guidance(run.id)
-    await store.add_guidance(run.id, "trigger", "alice", "second", external_id="c1")
+    await store.add_guidance(run.id, web_event("first", "w1"))
+    await store.claim_guidance(run.id, [])
+    await store.add_guidance(
+        run.id, Event("github.issue:1", "c1", "comment", "alice", "second")
+    )
 
     response = await client.get(f"/api/runs/{run.id}")
     assert response.status_code == 200
@@ -219,7 +227,7 @@ async def test_guidance_cannot_be_sent_from_the_web_or_api(
     [
         ("GET", "", None),
         ("POST", "/events", {"events": []}),
-        ("POST", "/guidance/claim", None),
+        ("POST", "/guidance/claim", {"handles": []}),
         ("POST", "/result", {"status": "succeeded"}),
         ("POST", "/usage", TURN_USAGE),
         ("POST", "/merged", {"at": "2026-11-01T12:00:00Z"}),
@@ -239,7 +247,7 @@ async def test_internal_routes_require_the_step_token(
     method, suffix, payload = route
     run = await make_run(store)
     step, _ = await make_step(store, run)
-    await store.add_guidance(run.id, "web", "web", "pending")
+    await store.add_guidance(run.id, web_event("pending", "w1"))
     response = await client.request(
         method, f"/internal/step-runs/{step.id}{suffix}", json=payload, headers=headers
     )
@@ -337,16 +345,40 @@ async def test_internal_guidance_is_claimed_once(
 ) -> None:
     run = await make_run(store)
     step, token = await make_step(store, run)
-    await store.add_guidance(run.id, "web", "web", "first")
-    await store.add_guidance(run.id, "web", "web", "second")
+    await store.add_guidance(run.id, web_event("first", "w1"))
+    await store.add_guidance(
+        run.id, Event("linear.issue:1", "c1", "comment", "ann", "second", ref="c1")
+    )
     url = f"/internal/step-runs/{step.id}/guidance/claim"
+    claim = {"handles": ["linear.issue:1"]}
 
-    response = await client.post(url, headers=bearer(token))
+    response = await client.post(url, json=claim, headers=bearer(token))
     assert response.status_code == 200
-    assert response.json() == {"bodies": ["first", "second"]}
+    assert response.json() == {
+        "events": [
+            {
+                "handle": "web",
+                "external_id": "w1",
+                "kind": "comment",
+                "author": "web",
+                "body": "first",
+                "ref": None,
+                "answers": None,
+            },
+            {
+                "handle": "linear.issue:1",
+                "external_id": "c1",
+                "kind": "comment",
+                "author": "ann",
+                "body": "second",
+                "ref": "c1",
+                "answers": None,
+            },
+        ]
+    }
 
-    response = await client.post(url, headers=bearer(token))
-    assert response.json() == {"bodies": []}
+    response = await client.post(url, json=claim, headers=bearer(token))
+    assert response.json() == {"events": []}
 
 
 @pytest.mark.parametrize(
@@ -485,7 +517,7 @@ async def test_run_page_renders_calls_and_guidance(
     for index, result in enumerate(results):
         step, _ = await make_step(store, run, index, f"call_{index}")
         await store.finish_call(step.id, "succeeded", result)
-    await store.add_guidance(run.id, "web", "web", "<b>bold</b>")
+    await store.add_guidance(run.id, web_event("<b>bold</b>", "w1"))
 
     response = await client.get(f"/runs/{run.id}")
     assert response.status_code == 200

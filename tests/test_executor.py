@@ -17,6 +17,15 @@ STEP_RUN_ID = uuid4()
 RUN_ID = uuid4()
 CREDENTIAL = "step-run-credential"
 BASE = f"/internal/step-runs/{STEP_RUN_ID}"
+GUIDANCE: dict[str, str | None] = {
+    "handle": "linear.issue:1",
+    "external_id": "c1",
+    "kind": "comment",
+    "author": "ann",
+    "body": "use tabs",
+    "ref": "c1",
+    "answers": None,
+}
 FAST = RetryPolicy(window=1.0, interval=0.001)
 FAST_READY = ReadyPolicy(timeout=1.0, interval=0.01)
 WORKSPACE = Path("/workspace-under-test")
@@ -26,7 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from fledge import Repo, Run, StepContext, step, workflow
+from fledge import Event, Repo, Run, StepContext, step, workflow
 from fledge.harnesses import Usage
 
 from .shared import NoTrigger
@@ -38,7 +47,7 @@ class Summary:
     path: str
     title: str
     note: str
-    guidance: list[str]
+    guidance: list[Event]
     run_id: str
     workspace: str
 
@@ -52,7 +61,7 @@ def summarize(ctx: StepContext, repo: Repo, note: str) -> Summary:
         path=str(repo.path),
         title=ctx.work.title,
         note=note,
-        guidance=ctx.claim_guidance(),
+        guidance=ctx.claim_guidance(["linear.issue:1"]),
         run_id=str(ctx.run_id),
         workspace=str(ctx.workspace),
     )
@@ -132,7 +141,7 @@ class FakeControlPlane:
     """Records requests; `failures` responses are returned before normal ones."""
 
     context: dict[str, object] = field(default_factory=summarize_context)
-    guidance: list[str] = field(default_factory=list)
+    guidance: list[dict[str, str | None]] = field(default_factory=list)
     failures: list[Callable[[], httpx.Response]] = field(default_factory=list)
     requests: list[httpx.Request] = field(default_factory=list)
 
@@ -144,8 +153,8 @@ class FakeControlPlane:
         if request.method == "GET" and path == BASE:
             return httpx.Response(200, json=self.context)
         if request.method == "POST" and path == f"{BASE}/guidance/claim":
-            bodies, self.guidance = self.guidance, []
-            return httpx.Response(200, json={"bodies": bodies})
+            events, self.guidance = self.guidance, []
+            return httpx.Response(200, json={"events": events})
         posted = {"/events", "/result", "/usage", "/merged"}
         if request.method == "POST" and path in {BASE + suffix for suffix in posted}:
             return httpx.Response(204)
@@ -171,7 +180,7 @@ def run_executor(
 
 
 def test_success_reports_the_typed_result_and_sends_token_on_every_call() -> None:
-    fake = FakeControlPlane(guidance=["use tabs", "add a test"])
+    fake = FakeControlPlane(guidance=[GUIDANCE])
 
     assert run_executor(fake) == 0
 
@@ -187,7 +196,7 @@ def test_success_reports_the_typed_result_and_sends_token_on_every_call() -> Non
                 "path": "/workspace-under-test/repo",
                 "title": "Fix it",
                 "note": "be brief",
-                "guidance": ["use tabs", "add a test"],
+                "guidance": [GUIDANCE],
                 "run_id": str(RUN_ID),
                 "workspace": "/workspace-under-test",
             },
@@ -201,6 +210,7 @@ def test_success_reports_the_typed_result_and_sends_token_on_every_call() -> Non
         f"{BASE}/guidance/claim",
         f"{BASE}/result",
     ]
+    assert fake.bodies("/guidance/claim") == [{"handles": ["linear.issue:1"]}]
     assert {r.headers["Authorization"] for r in fake.requests} == {
         f"Bearer {CREDENTIAL}"
     }

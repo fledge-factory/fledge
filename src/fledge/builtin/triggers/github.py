@@ -7,7 +7,11 @@ import httpx
 from pydantic import BaseModel, Field, TypeAdapter
 
 from fledge.builtin.github import api
-from fledge.builtin.github.pulls import Checks, pull_request_number
+from fledge.builtin.github.pulls import (
+    PULL_REQUEST_KIND,
+    Checks,
+    pull_request_number,
+)
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Source, TriggerCheckError
 
@@ -80,7 +84,7 @@ class _OpenPullRequests(BaseModel):
 _ISSUES = TypeAdapter(list[_Issue])
 _COMMENTS = TypeAdapter(list[api.IssueComment])
 _SOURCE = Source(kind="github.issue", label="GitHub issue")
-_PULL_REQUEST_SOURCE = Source(kind="github.pull_request", label="GitHub pull request")
+_PULL_REQUEST_SOURCE = Source(kind=PULL_REQUEST_KIND, label="GitHub pull request")
 
 # One request covers a page of pull requests with their CI state, where the
 # REST API needs several requests per pull request.

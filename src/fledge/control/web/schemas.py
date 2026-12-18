@@ -11,7 +11,6 @@ from fledge.control.store import (
     CallStatus,
     EventKind,
     Guidance,
-    GuidanceSource,
     RunRow,
     RunStatus,
     Store,
@@ -62,7 +61,7 @@ class CallOut(BaseModel):
 
 class GuidanceOut(BaseModel):
     id: UUID
-    source: GuidanceSource
+    handle: str
     author: str
     body: str
     created_at: datetime
@@ -97,7 +96,7 @@ class EventOut(BaseModel):
 def guidance_out(guidance: Guidance) -> GuidanceOut:
     return GuidanceOut(
         id=guidance.id,
-        source=guidance.source,
+        handle=guidance.handle,
         author=guidance.author,
         body=guidance.body,
         created_at=guidance.created_at,

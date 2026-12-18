@@ -1,12 +1,14 @@
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID
 
 import pytest
 from pydantic import JsonValue
 
 from fledge import core, engine
+from fledge.agents import Agent
 from fledge.checks import (
     Passed,
     Pending,
@@ -21,8 +23,11 @@ from fledge.control.orchestrator import Orchestrator, WorkflowLoadError
 from fledge.control.runner.base import ContainerState, StepSpec
 from fledge.control.settings import Settings
 from fledge.control.store import CallRow, RunRow, Store, WorkflowRef, hash_token
-from fledge.core import Sandbox, Service, StepContext, WorkItem
+from fledge.core import Repo, Sandbox, Service, StepContext, WorkItem
 from fledge.engine import StepFailed, ref, step, workflow
+from fledge.handles import Event
+from fledge.harnesses import Turn, TurnResult
+from fledge.sessions import Session
 from fledge.triggers import Source, Trigger
 from fledge.wire import API_URL_ENV, READY_PORTS_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
@@ -99,6 +104,34 @@ def until_green(run: core.Run) -> None:
         fix(render_feedback(feedback))
 
 
+TICKET = "test.issue:1"
+
+
+@dataclass(frozen=True)
+class _Harness:
+    def run_turn(self, turn: Turn, on_event: Callable[[str], None]) -> TurnResult:
+        raise AssertionError("turns run in a container, not in the control plane")
+
+
+@dataclass(frozen=True)
+class _Ticket:
+    key: str = TICKET
+
+    def after_turn(self, session: Session) -> None:
+        del session
+
+    def respond(self, message: str) -> None:
+        del message
+
+
+@workflow(trigger=_NoTrigger())
+def session_until_green(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.run(until=ci(), max_rounds=3)
+
+
 @wait(poll_interval=timedelta(0))
 def eager_ci(ctx: WaitContext) -> Verdict:
     return VERDICTS.pop(0) if VERDICTS else Pending()
@@ -140,6 +173,7 @@ WORKFLOWS = {
         tolerant,
         until_green,
         until_eager_green,
+        session_until_green,
         sandboxed,
         merge_then_tidy,
     ]
@@ -615,14 +649,22 @@ async def test_guidance_during_a_wait_becomes_feedback(
     orch = orchestrator(store, runner)
     run = await make_run(store, until_green)
     await orch.tick()
-    assert await store.add_guidance(run.id, "web", "alice", "add tests")
+    assert await store.add_guidance(
+        run.id, Event("web", "w1", "comment", "alice", "add tests")
+    )
 
     await orch.tick()
     waited = await latest_call(store, run)
     assert waited.status == "succeeded"
     assert waited.result == {
         "kind": "feedback",
-        "items": [{"author": "a person overseeing this work", "body": "add tests"}],
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "add tests",
+                "handle": "web",
+            }
+        ],
     }
 
     await orch.tick()
@@ -639,6 +681,35 @@ async def test_guidance_during_a_wait_becomes_feedback(
     await orch.tick()
     await orch.tick()
     assert (await get_run(store, run)).status == "succeeded"
+
+
+async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, session_until_green)
+    await orch.tick()
+    await store.add_guidance(run.id, Event(TICKET, "c1", "comment", "ann", "use tabs"))
+
+    await orch.tick()
+
+    waited = await latest_call(store, run)
+    assert waited.result == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "use tabs",
+                "handle": TICKET,
+            }
+        ],
+    }
+    # The handle is now the session's: nothing else in the run takes its guidance.
+    await store.add_guidance(run.id, Event(TICKET, "c2", "comment", "ann", "and docs"))
+    assert await store.claim_guidance(run.id, []) == []
+    assert [g.body for g in await store.claim_guidance(run.id, [TICKET])] == [
+        "and docs"
+    ]
 
 
 async def test_wait_that_stops_the_run_cancels_it(

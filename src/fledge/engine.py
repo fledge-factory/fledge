@@ -10,7 +10,8 @@ kept in memory.
 import importlib
 import inspect
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -105,6 +106,8 @@ class PendingCall:
     """For a wait: evaluates it once. None means it is still pending."""
     poll_interval: timedelta | None = None
     """For a wait: how often to poll it, if not the control plane's interval."""
+    handles: Sequence[str] = ()
+    """For a wait: the handles of the session waiting, whose guidance answers it."""
 
 
 class _Suspend(BaseException):
@@ -142,6 +145,7 @@ class _Replay:
     journal: Sequence[JournalEntry]
     clock: datetime
     cursor: int = 0
+    handles: Sequence[str] = ()
 
 
 _current: ContextVar[_Replay] = ContextVar("fledge_replay")
@@ -218,9 +222,30 @@ def record(  # noqa: PLR0913 - one argument per journal column
             raise StepFailed(entry.error or f"{name} failed")
     raise _Suspend(
         PendingCall(
-            position, kind, name, function, args, sandbox, entry, poll, poll_interval
+            position,
+            kind,
+            name,
+            function,
+            args,
+            sandbox,
+            entry,
+            poll,
+            poll_interval,
+            state.handles,
         )
     )
+
+
+@contextmanager
+def answered_by(handles: Sequence[str]) -> Generator[None]:
+    """Within the block, a wait is also answered by guidance on `handles`."""
+    state = _state()
+    previous = state.handles
+    state.handles = handles
+    try:
+        yield
+    finally:
+        state.handles = previous
 
 
 def named(obj: Callable[..., object]) -> FunctionType | type:

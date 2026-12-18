@@ -16,6 +16,7 @@ from pydantic import JsonValue
 
 from fledge import engine
 from fledge.core import PullRequestState, WorkItem
+from fledge.handles import Event
 from fledge.harnesses import Usage
 from fledge.wire import (
     API_URL_ENV,
@@ -26,6 +27,7 @@ from fledge.wire import (
     EventIn,
     EventsIn,
     GuidanceClaim,
+    GuidanceClaimIn,
     MergedIn,
     PullRequestIn,
     StepResult,
@@ -80,9 +82,10 @@ class ControlPlane:
         body = EventsIn(events=[EventIn(kind=kind, message=message)])
         self._request("POST", "/events", body.model_dump(mode="json"))
 
-    def claim_guidance(self) -> list[str]:
-        response = self._request("POST", "/guidance/claim")
-        return GuidanceClaim.model_validate(response.json()).bodies
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+        body = GuidanceClaimIn(handles=list(handles))
+        response = self._request("POST", "/guidance/claim", body.model_dump())
+        return GuidanceClaim.model_validate(response.json()).events
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         body = UsageIn(
@@ -144,8 +147,8 @@ class ExecutorContext:
     def agent_event(self, message: str) -> None:
         self.control_plane.post_event("agent", message)
 
-    def claim_guidance(self) -> list[str]:
-        return self.control_plane.claim_guidance()
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+        return self.control_plane.claim_guidance(handles)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)

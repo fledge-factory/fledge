@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import JsonValue, TypeAdapter
 
+from fledge import handles
 from fledge.control.web.workflow_metrics import WorkflowMetrics
 from fledge.core import PullRequestState, WorkItem
 from fledge.engine import CallKind
@@ -29,7 +30,6 @@ TerminalRunStatus = Literal["succeeded", "failed", "cancelled"]
 CallStatus = Literal["running", "succeeded", "failed", "cancelled"]
 TerminalCallStatus = Literal["succeeded", "failed", "cancelled"]
 EventKind = Literal["log", "agent", "state"]
-GuidanceSource = Literal["web", "trigger"]
 
 
 @dataclass(frozen=True)
@@ -128,12 +128,27 @@ class UsageRow:
 class Guidance:
     id: UUID
     run_id: UUID
-    source: GuidanceSource
-    external_id: str | None
+    handle: str
+    external_id: str
+    kind: str
     author: str
     body: str
+    ref: str | None
+    answers: str | None
     created_at: datetime
     delivered_at: datetime | None
+
+    @property
+    def event(self) -> handles.Event:
+        return handles.Event(
+            self.handle,
+            self.external_id,
+            self.kind,
+            self.author,
+            self.body,
+            self.ref,
+            self.answers,
+        )
 
 
 @dataclass(frozen=True)
@@ -720,44 +735,66 @@ class Store:
             )
             return await cur.fetchall()
 
-    async def add_guidance(
-        self,
-        run_id: UUID,
-        source: GuidanceSource,
-        author: str,
-        body: str,
-        external_id: str | None = None,
-    ) -> Guidance | None:
-        """Insert guidance. None if guidance with this external_id already exists."""
+    async def add_guidance(self, run_id: UUID, event: handles.Event) -> Guidance | None:
+        """Store an event for the run. None if it is already stored.
+
+        Every source of events calls this, whether it polls or is called by
+        a webhook.
+        """
         async with (
             self._pool.connection() as conn,
             conn.cursor(row_factory=class_row(Guidance)) as cur,
         ):
             await cur.execute(
                 sql.SQL(
-                    "INSERT INTO guidance (run_id, source, external_id, author, body) "
-                    "VALUES (%s, %s, %s, %s, %s) "
-                    "ON CONFLICT (run_id, external_id) DO NOTHING RETURNING {}"
+                    "INSERT INTO guidance "
+                    "(run_id, handle, external_id, kind, author, body, ref, answers) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "ON CONFLICT (run_id, handle, external_id) DO NOTHING RETURNING {}"
                 ).format(_GUIDANCE),
-                (run_id, source, external_id, author, body),
+                (
+                    run_id,
+                    event.handle,
+                    event.external_id,
+                    event.kind,
+                    event.author,
+                    event.body,
+                    event.ref,
+                    event.answers,
+                ),
             )
             return await cur.fetchone()
 
-    async def claim_guidance(self, run_id: UUID) -> list[Guidance]:
-        """Mark the run's undelivered guidance delivered and return it, oldest first."""
+    async def claim_guidance(
+        self, run_id: UUID, connected: Sequence[str]
+    ) -> list[Guidance]:
+        """Mark undelivered guidance delivered and return it, oldest first.
+
+        `connected` are the handles the claiming session is connected to, and
+        are recorded as connected. The claim takes their guidance, and the
+        guidance of handles that no session of the run is connected to.
+        """
         async with (
             self._pool.connection() as conn,
             conn.cursor(row_factory=class_row(Guidance)) as cur,
         ):
+            if connected:
+                await cur.execute(
+                    "INSERT INTO connected_handles (run_id, handle) "
+                    "SELECT %s, unnest(%s::text[]) ON CONFLICT DO NOTHING",
+                    (run_id, list(connected)),
+                )
             # SKIP LOCKED keeps two concurrent claims from both returning a row.
             await cur.execute(
                 sql.SQL(
                     "UPDATE guidance SET delivered_at = now() WHERE id IN ("
                     "SELECT id FROM guidance "
                     "WHERE run_id = %s AND delivered_at IS NULL "
+                    "AND (handle = ANY(%s) OR handle NOT IN ("
+                    "SELECT handle FROM connected_handles WHERE run_id = %s)) "
                     "FOR UPDATE SKIP LOCKED) RETURNING {}"
                 ).format(_GUIDANCE),
-                (run_id,),
+                (run_id, list(connected), run_id),
             )
             return sorted(
                 await cur.fetchall(), key=lambda row: (row.created_at, str(row.id))

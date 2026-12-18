@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from fledge.control.settings import Settings
 from fledge.control.snapshots import TriggerBinding
 from fledge.control.store import RunRow, Store
+from fledge.handles import Event, work_item_key
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +54,12 @@ class Poller:
             for comment in comments:
                 await self._store.add_guidance(
                     run.id,
-                    "trigger",
-                    comment.author,
-                    comment.body,
-                    external_id=comment.external_id,
+                    Event(
+                        handle=work_item_key(binding.source.kind, run.external_id),
+                        external_id=comment.external_id,
+                        kind="comment",
+                        author=comment.author,
+                        body=comment.body,
+                        ref=comment.external_id,
+                    ),
                 )

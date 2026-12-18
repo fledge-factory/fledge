@@ -1,4 +1,5 @@
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -8,6 +9,7 @@ import pytest
 
 from fledge.core import PullRequestState, WorkItem
 from fledge.git import GitError, clone_repo
+from fledge.handles import Event
 from fledge.harnesses import Usage
 
 GITHUB_CREDENTIAL = "ghp_test_credential"
@@ -71,7 +73,6 @@ class FakeContext:
         )
     )
     run_id: UUID = field(default_factory=uuid4)
-    pending_guidance: list[list[str]] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
 
@@ -81,8 +82,8 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.agent_events.append(message)
 
-    def claim_guidance(self) -> list[str]:
-        return self.pending_guidance.pop(0) if self.pending_guidance else []
+    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+        return []
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage

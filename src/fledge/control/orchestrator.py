@@ -259,9 +259,9 @@ class Orchestrator:
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
     ) -> JsonValue:
         # Guidance from a person answers whatever the run is waiting on.
-        guidance = await self._store.claim_guidance(run.id)
+        guidance = await self._store.claim_guidance(run.id, call.handles)
         if guidance:
-            return checks.guidance_verdict([g.body for g in guidance])
+            return checks.guidance_verdict([g.event for g in guidance])
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
         merges: list[datetime] = []

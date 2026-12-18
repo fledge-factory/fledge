@@ -1,14 +1,16 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
 
-from fledge.builtin.github.pulls import Checks
+from fledge.builtin.github.pulls import Checks, PullRequest
 from fledge.builtin.triggers import GitHubPullRequests
 from fledge.builtin.triggers.github import GitHubPullRequestsTrigger
-from fledge.core import WorkItem
+from fledge.core import Repo, WorkItem
+from fledge.handles import work_item_key
 from fledge.triggers import Comment, Source, Trigger, TriggerCheckError
 
 Handler = Callable[[httpx.Request], httpx.Response]
@@ -194,3 +196,11 @@ def test_check_passes_when_the_token_can_read_and_push() -> None:
 def test_check_names_the_missing_access(handler: Handler, message: str) -> None:
     with pytest.raises(TriggerCheckError, match=message):
         make_trigger(handler).check()
+
+
+def test_a_pull_request_handle_has_the_key_of_the_triggers_work_item() -> None:
+    source = GitHubPullRequests(repo="acme/api").source
+    repo = Repo("https://github.com/acme/api", Path("/w/repos/api"), "fix", "main")
+    pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+
+    assert pr.key == work_item_key(source.kind, "5")
