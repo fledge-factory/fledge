@@ -24,7 +24,7 @@ from fledge.control.runner.base import ContainerState, StepSpec
 from fledge.control.settings import Settings
 from fledge.control.store import CallRow, RunRow, Store, WorkflowRef, hash_token
 from fledge.core import Repo, Sandbox, Service, StepContext, WorkItem
-from fledge.engine import StepFailed, ref, step, workflow
+from fledge.engine import StepFailed, parallel, ref, step, workflow
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult
 from fledge.sessions import Session
@@ -166,9 +166,44 @@ def merge_then_tidy(run: core.Run) -> None:
     open_pr("tidy")
 
 
+@workflow(trigger=_NoTrigger())
+def two_branches(run: core.Run) -> None:
+    branch, url = parallel(lambda: make_branch("a"), lambda: open_pr("b"))
+    fix(f"{branch} {url}")
+
+
+@workflow(trigger=_NoTrigger())
+def long_and_short_branch(run: core.Run) -> None:
+    parallel(lambda: open_pr(make_branch("a")), lambda: fix("b"))
+
+
+@workflow(trigger=_NoTrigger())
+def tolerant_branches(run: core.Run) -> None:
+    try:
+        parallel(lambda: make_branch("a"), lambda: open_pr("b"))
+    except StepFailed:
+        fix("fallback")
+
+
+def _session_until_green(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.run(until=ci(), max_rounds=3)
+
+
+@workflow(trigger=_NoTrigger())
+def session_and_step(run: core.Run) -> None:
+    parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
+
+
 WORKFLOWS = {
     wf.name: wf
     for wf in [
+        two_branches,
+        long_and_short_branch,
+        tolerant_branches,
+        session_and_step,
         two_steps,
         tolerant,
         until_green,
@@ -188,8 +223,10 @@ async def load_workflow(snapshot_hash: str, name: str) -> engine.Workflow:
 @pytest.fixture(autouse=True)
 def _no_leftover_verdicts() -> Iterator[None]:
     VERDICTS.clear()
+    POLL_ERRORS.clear()
     yield
     VERDICTS.clear()
+    POLL_ERRORS.clear()
 
 
 @dataclass
@@ -834,3 +871,238 @@ async def test_a_wait_records_the_merge_time_and_a_restart_keeps_it(
     assert (await latest_call(store, run)).name == "open_pr"
     assert len(MERGE_POLLS) == 1
     assert (await get_run(store, run)).merged_at == MERGED_AT
+
+
+async def calls_by_name(store: Store, run: RunRow) -> dict[str, CallRow]:
+    return {call.name: call for call in await journal(store, run)}
+
+
+async def test_parallel_branches_have_their_steps_started_in_one_tick(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, two_branches)
+
+    await orch.tick()
+
+    calls = await journal(store, run)
+    assert [(c.branch, c.position, c.name, c.status) for c in calls] == [
+        ("0.0", 0, "make_branch", "running"),
+        ("0.1", 0, "open_pr", "running"),
+    ]
+    assert {spec.step_run_id for spec in runner.started} == {c.id for c in calls}
+    assert await store.count_running_steps() == 2
+
+
+@pytest.mark.parametrize("first", ["make_branch", "open_pr"])
+async def test_parallel_passes_on_results_in_argument_order(
+    store: Store, runner: FakeRunner, first: str
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, two_branches)
+    await orch.tick()
+    calls = await calls_by_name(store, run)
+    second = "open_pr" if first == "make_branch" else "make_branch"
+
+    await report(store, runner, calls[first], first)
+    await orch.tick()
+    # The other branch is still running, so the run has not moved past parallel.
+    assert set(await calls_by_name(store, run)) == {"make_branch", "open_pr"}
+    assert calls[first].id in runner.stopped
+    assert calls[second].id not in runner.stopped
+
+    await report(store, runner, calls[second], second)
+    await orch.tick()
+
+    fixing = (await calls_by_name(store, run))["fix"]
+    assert (fixing.branch, fixing.position) == ("", 1)
+    assert fixing.args == {"findings": "make_branch open_pr"}
+    await report(store, runner, fixing)
+    await orch.tick()
+    assert (await get_run(store, run)).status == "succeeded"
+
+
+async def test_a_branch_makes_its_next_call_while_another_is_on_its_first(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, long_and_short_branch)
+    await orch.tick()
+
+    await report(store, runner, (await calls_by_name(store, run))["make_branch"], "x")
+    await orch.tick()
+
+    calls = await calls_by_name(store, run)
+    assert (calls["open_pr"].branch, calls["open_pr"].position) == ("0.0", 1)
+    assert (calls["open_pr"].status, calls["fix"].status) == ("running", "running")
+
+
+async def test_step_limit_runs_parallel_branches_one_after_the_other(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner, max_concurrent_steps=1)
+    run = await make_run(store, two_branches)
+
+    await orch.tick()
+    await orch.tick()
+    assert [call.name for call in await journal(store, run)] == ["make_branch"]
+
+    await report(store, runner, await latest_call(store, run), "fledge/1")
+    await orch.tick()
+    assert [call.name for call in await journal(store, run)] == [
+        "make_branch",
+        "open_pr",
+    ]
+    assert await store.count_running_steps() == 1
+
+    await report(store, runner, await latest_call(store, run), "url")
+    await orch.tick()
+    await report(store, runner, (await calls_by_name(store, run))["fix"])
+    await orch.tick()
+    assert (await get_run(store, run)).status == "succeeded"
+
+
+async def test_a_failure_in_one_branch_stops_the_other_and_can_be_caught(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, tolerant_branches)
+    await orch.tick()
+    calls = await calls_by_name(store, run)
+
+    await report(store, runner, calls["make_branch"], error="boom")
+    await orch.tick()
+
+    after = await calls_by_name(store, run)
+    assert after["open_pr"].status == "cancelled"
+    assert calls["open_pr"].id in runner.stopped
+    assert runner.states.get(calls["open_pr"].id) is None
+    assert "step open_pr cancelled" in await timeline(store, run)
+    assert (after["fix"].status, after["fix"].args) == (
+        "running",
+        {"findings": "fallback"},
+    )
+
+    await report(store, runner, after["fix"])
+    await orch.tick()
+    assert (await get_run(store, run)).status == "succeeded"
+
+
+async def test_an_uncaught_failure_in_one_branch_fails_the_run_and_stops_the_other(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, two_branches)
+    await orch.tick()
+    calls = await calls_by_name(store, run)
+
+    await report(store, runner, calls["open_pr"], error="boom")
+    await orch.tick()
+
+    failed = await get_run(store, run)
+    assert (failed.status, failed.error) == ("failed", "StepFailed: boom")
+    assert (await calls_by_name(store, run))["make_branch"].status == "cancelled"
+    assert runner.stopped == {call.id for call in calls.values()}
+    assert await store.count_running_steps() == 0
+    assert runner.deleted_workspaces == {run.id}
+
+
+async def test_a_wait_and_a_step_are_in_flight_together_and_guidance_answers_the_wait(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, session_and_step)
+    await orch.tick()
+    calls = await calls_by_name(store, run)
+    assert (calls["ci"].kind, calls["ci"].status) == ("wait", "running")
+    assert (calls["make_branch"].kind, calls["make_branch"].status) == (
+        "step",
+        "running",
+    )
+
+    await store.add_guidance(run.id, Event(TICKET, "c1", "comment", "ann", "use tabs"))
+    await orch.tick()
+
+    after = await calls_by_name(store, run)
+    assert after["ci"].result == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "use tabs",
+                "handle": TICKET,
+            }
+        ],
+    }
+    assert after["make_branch"].status == "running"
+
+    await orch.tick()
+    # The session's branch has gone on to the agent's turn.
+    turn = (await calls_by_name(store, run))["fixer"]
+    assert (turn.branch, turn.position, turn.status) == ("0.0", 1, "running")
+
+
+async def test_a_wait_whose_poll_raises_does_not_hold_up_another_branch(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, session_and_step)
+    POLL_ERRORS.append(PermissionError("token cannot read checks"))
+
+    await orch.tick()
+
+    calls = await calls_by_name(store, run)
+    assert calls["make_branch"].status == "running"
+    assert any("could not be checked" in line for line in await timeline(store, run))
+
+
+async def test_cancel_with_two_steps_in_flight_stops_both(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, two_branches)
+    await orch.tick()
+    calls = await journal(store, run)
+    assert await store.request_cancel(run.id)
+
+    await orch.tick()
+
+    assert (await get_run(store, run)).status == "cancelled"
+    assert [call.status for call in await journal(store, run)] == [
+        "cancelled",
+        "cancelled",
+    ]
+    assert runner.stopped == {call.id for call in calls}
+    assert runner.states == {}
+    assert (await timeline(store, run))[-3:] == [
+        "step make_branch cancelled",
+        "step open_pr cancelled",
+        "run cancelled",
+    ]
+
+
+async def test_one_of_two_steps_losing_its_container_fails_only_that_step(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, long_and_short_branch)
+    await orch.tick()
+    calls = await calls_by_name(store, run)
+    runner.states[calls["fix"].id] = ContainerState.EXITED
+
+    await orch.tick()
+
+    after = await calls_by_name(store, run)
+    assert (after["fix"].status, after["fix"].error) == (
+        "failed",
+        "step container exited without reporting a result",
+    )
+    assert after["make_branch"].status == "running"
+    assert (await get_run(store, run)).status == "running"
+
+    await orch.tick()
+
+    failed = await get_run(store, run)
+    assert failed.status == "failed"
+    assert (await calls_by_name(store, run))["make_branch"].status == "cancelled"
+    assert calls["make_branch"].id in runner.stopped

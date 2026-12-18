@@ -1,10 +1,11 @@
 """Runs workflow functions by replay.
 
 A workflow function is called from the top every time its run can advance.
-Each step or wait it calls is looked up in the run's journal by position:
-a call with a recorded result returns it, and the first call without one
-suspends the function by raising through it. Nothing of a suspended run is
-kept in memory.
+Each step or wait it calls is looked up in the run's journal by its branch
+and its position within the branch: a call with a recorded result returns it,
+and the first call of a branch without one suspends that branch by raising
+through it. A workflow that does not call `parallel` has one branch. Nothing
+of a suspended run is kept in memory.
 """
 
 import importlib
@@ -70,6 +71,14 @@ class JournalEntry(Protocol):
     def id(self) -> UUID: ...
 
     @property
+    def branch(self) -> str:
+        """Which branch of the run made the call. See `PendingCall.branch`."""
+        ...
+
+    @property
+    def position(self) -> int: ...
+
+    @property
     def function(self) -> str: ...
 
     @property
@@ -92,7 +101,7 @@ class JournalEntry(Protocol):
 
 @dataclass(frozen=True)
 class PendingCall:
-    """The call a suspended run is waiting on."""
+    """A call a suspended run is waiting on."""
 
     position: int
     kind: CallKind
@@ -108,12 +117,20 @@ class PendingCall:
     """For a wait: how often to poll it, if not the control plane's interval."""
     handles: Sequence[str] = ()
     """For a wait: the handles of the session waiting, whose guidance answers it."""
+    branch: str = ""
+    """Which branch of the run makes the call; `position` counts within it.
+
+    Empty for the workflow function itself. Branch `i` of a `parallel` call at
+    position `p` is `p.i`, after its own branch's name and a `/` if that is
+    not empty: `2.0/1.1` is branch 1 of the `parallel` at position 1 of branch
+    0 of the `parallel` at position 2 of the workflow function.
+    """
 
 
 class _Suspend(BaseException):
-    def __init__(self, call: PendingCall) -> None:
+    def __init__(self, calls: Sequence[PendingCall]) -> None:
         super().__init__()
-        self.call = call
+        self.calls = calls
 
 
 @dataclass(frozen=True)
@@ -133,7 +150,14 @@ class Cancelled:
 
 @dataclass(frozen=True)
 class Suspended:
-    call: PendingCall
+    calls: tuple[PendingCall, ...]
+    """The call each suspended branch is waiting on."""
+
+    @property
+    def call(self) -> PendingCall:
+        """The pending call of a run that is waiting on exactly one."""
+        (call,) = self.calls
+        return call
 
 
 Outcome = Succeeded | Failed | Cancelled | Suspended
@@ -141,9 +165,12 @@ Outcome = Succeeded | Failed | Cancelled | Suspended
 
 @dataclass
 class _Replay:
+    """Where one branch of a run has got to."""
+
     run: Run
-    journal: Sequence[JournalEntry]
+    journal: Mapping[tuple[str, int], JournalEntry]
     clock: datetime
+    branch: str = ""
     cursor: int = 0
     handles: Sequence[str] = ()
 
@@ -164,12 +191,13 @@ def replay(
     started_at: datetime,
     journal: Sequence[JournalEntry],
 ) -> Outcome:
-    """Call the workflow function against the journal, which is in call order."""
-    token = _current.set(_Replay(run, journal, started_at))
+    """Call the workflow function against the journal, in whatever order it is."""
+    entries = {(entry.branch, entry.position): entry for entry in journal}
+    token = _current.set(_Replay(run, entries, started_at))
     try:
         workflow.fn(run)
     except _Suspend as suspend:
-        return Suspended(suspend.call)
+        return Suspended(tuple(suspend.calls))
     except RunStopped:
         return Cancelled()
     except Exception as err:
@@ -186,8 +214,10 @@ def current_run() -> Run:
 
 
 def clock() -> datetime:
-    """When the latest call the workflow has passed finished, or the run started.
+    """When the latest call the current branch has passed finished.
 
+    A branch that has passed no call has the clock of the code that called
+    `parallel`, and the workflow function starts with the time the run started.
     Workflow code must not read the real clock; this is the same on every replay.
     """
     return _state().clock
@@ -203,15 +233,16 @@ def record(  # noqa: PLR0913 - one argument per journal column
     poll: WaitPoll | None = None,
     poll_interval: timedelta | None = None,
 ) -> JsonValue:
-    """The recorded result of the workflow's next call, or suspend the run on it."""
+    """The recorded result of the branch's next call, or suspend the branch on it."""
     state = _state()
     position = state.cursor
     state.cursor += 1
-    entry = state.journal[position] if position < len(state.journal) else None
+    entry = state.journal.get((state.branch, position))
     if entry is not None:
         if entry.function != function:
             raise NondeterminismError(
-                f"call {position} was recorded as {entry.function} but the workflow "
+                f"call {_call_ref(state.branch, position)} was recorded as "
+                f"{entry.function} but the workflow "
                 f"now calls {function}; workflow code must be deterministic"
             )
         if entry.finished_at is not None:
@@ -221,19 +252,102 @@ def record(  # noqa: PLR0913 - one argument per journal column
         if entry.status == "failed":
             raise StepFailed(entry.error or f"{name} failed")
     raise _Suspend(
-        PendingCall(
-            position,
-            kind,
-            name,
-            function,
-            args,
-            sandbox,
-            entry,
-            poll,
-            poll_interval,
-            state.handles,
-        )
+        [
+            PendingCall(
+                position,
+                kind,
+                name,
+                function,
+                args,
+                sandbox,
+                entry,
+                poll,
+                poll_interval,
+                state.handles,
+                state.branch,
+            )
+        ]
     )
+
+
+def _call_ref(branch: str, position: int) -> str:
+    return f"{branch}/{position}" if branch else str(position)
+
+
+@overload
+def parallel[A](a: Callable[[], A], /) -> tuple[A]: ...
+
+
+@overload
+def parallel[A, B](a: Callable[[], A], b: Callable[[], B], /) -> tuple[A, B]: ...
+
+
+@overload
+def parallel[A, B, C](
+    a: Callable[[], A], b: Callable[[], B], c: Callable[[], C], /
+) -> tuple[A, B, C]: ...
+
+
+@overload
+def parallel[A, B, C, D](
+    a: Callable[[], A], b: Callable[[], B], c: Callable[[], C], d: Callable[[], D], /
+) -> tuple[A, B, C, D]: ...
+
+
+@overload
+def parallel[T](*branches: Callable[[], T]) -> tuple[T, ...]: ...
+
+
+def parallel(*branches: Callable[[], object]) -> tuple[object, ...]:
+    """Run each branch as far as its recorded calls allow, and return what the
+    branches returned, in argument order, once every branch has returned.
+
+    A branch is workflow code: it may call steps, waits and `parallel`. The
+    control plane has the pending steps of all branches running in containers
+    at the same time.
+
+    If a branch raises, `parallel` raises that exception without waiting for
+    the other branches, and the control plane stops their running calls. If
+    several branches have raised, it is the one whose `clock()` was earliest
+    when it raised, and the earliest argument among equals.
+    """
+    state = _state()
+    position = state.cursor
+    state.cursor += 1
+    prefix = f"{state.branch}/" if state.branch else ""
+    results: list[object] = []
+    pending: list[PendingCall] = []
+    raised: list[tuple[datetime, BaseException]] = []
+    clock = state.clock
+    for index, branch in enumerate(branches):
+        child = _Replay(
+            state.run,
+            state.journal,
+            state.clock,
+            branch=f"{prefix}{position}.{index}",
+            handles=state.handles,
+        )
+        token = _current.set(child)
+        try:
+            results.append(branch())
+        except _Suspend as suspend:
+            pending.extend(suspend.calls)
+        except (Exception, RunStopped) as err:  # noqa: BLE001 - not swallowed: one of the caught exceptions is raised below
+            # Raised below, once every branch has been replayed: which branch's
+            # exception `parallel` raises must not depend on argument order
+            # alone, or it could change between replays as later branches fail.
+            raised.append((child.clock, err))
+        finally:
+            _current.reset(token)
+        clock = max(clock, child.clock)
+    if raised:
+        at, err = min(raised, key=lambda pair: pair[0])
+        state.clock = max(state.clock, at)
+        raise err
+    if pending:
+        raise _Suspend(pending)
+    state.clock = clock
+    return tuple(results)
 
 
 @contextmanager
