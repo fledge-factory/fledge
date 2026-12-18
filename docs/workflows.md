@@ -121,12 +121,13 @@ except RoundsExhausted:
 | --- | --- | --- |
 | `agent.approves(prompt, repo)` | The agent approves. | The agent's comments. |
 | `command(argv, repo)` | The command exits 0 in the repository. | The end of its output. |
-| `checks_green(pr)` | CI on the pull request's head commit is green and the branch has no conflicts with its base. | Failing checks, with the end of the job log for GitHub Actions, and conflicts with the base. |
+| `checks_green(pr)` | CI on the pull request's head commit is green and the branch has no conflicts with its base. | Failing checks, with the end of the job log for GitHub Actions, conflicts with the base, and new reviews and comments. |
 | `merged(pr)` | The pull request is merged. | New reviews and comments, and failing checks. |
+| `closed(pr)` | The pull request is merged or closed. | New reviews and comments. |
 
-`command` is in `fledge.builtin.checks`. `checks_green` and `merged` are in
-`fledge.builtin.github`. Closing the pull request without merging cancels a run
-waiting on either of them.
+`command` is in `fledge.builtin.checks`. `checks_green`, `merged` and `closed`
+are in `fledge.builtin.github`. Closing the pull request without merging
+cancels a run waiting on `checks_green` or `merged`.
 
 A test gate and an agent review before the pull request is opened:
 
