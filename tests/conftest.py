@@ -30,7 +30,13 @@ def _no_real_credentials_or_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # Tests that need a secret set a fake one; a real token from the
     # developer's shell must never reach a test, and their FLEDGE_* settings
     # must not change what Settings() returns.
-    for name in ["GITHUB_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]:
+    for name in [
+        "GITHUB_TOKEN",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "LINEAR_CLIENT_ID",
+        "LINEAR_CLIENT_SECRET",
+    ]:
         monkeypatch.delenv(name, raising=False)
     for name in [name for name in os.environ if name.startswith("FLEDGE_")]:
         monkeypatch.delenv(name)

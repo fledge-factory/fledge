@@ -1,6 +1,5 @@
 """A trigger for labelled Linear issues, worked on in one GitHub repository."""
 
-import os
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -8,18 +7,21 @@ import httpx
 from pydantic import BaseModel, Field
 
 from fledge.builtin.github import api as github
+from fledge.builtin.linear.api import CLIENT_ID_ENV, Answer, Linear
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Source, TriggerCheckError
-
-API_URL = "https://api.linear.app/graphql"
-LINEAR_API_KEY_ENV = "LINEAR_API_KEY"
 
 _SOURCE = Source(kind="linear.issue", label="Linear issue")
 
 _TEAM = """
 query($team: String!) {
+  viewer { id }
   teams(filter: {key: {eq: $team}}) { nodes { id } }
 }
+"""
+
+_VIEWER = """
+query { viewer { id } }
 """
 
 _ISSUES = """
@@ -44,29 +46,24 @@ query($id: String!, $since: DateTimeOrDuration!, $after: String) {
   issue(id: $id) {
     comments(filter: {createdAt: {gt: $since}}, first: 100, after: $after) {
       pageInfo { hasNextPage endCursor }
-      nodes { id body user { name } }
+      nodes { id body user { id name } }
     }
   }
 }
 """
 
 
-class MissingApiKeyError(RuntimeError):
-    pass
-
-
-class _GraphQLError(BaseModel):
-    message: str
-
-
-class _Answer[DataT: BaseModel](BaseModel):
-    data: DataT | None = None
-    errors: list[_GraphQLError] = Field(default_factory=list)
-
-
 class _PageInfo(BaseModel):
     has_next_page: bool = Field(alias="hasNextPage")
     end_cursor: str | None = Field(alias="endCursor")
+
+
+class _Viewer(BaseModel):
+    id: str
+
+
+class _ViewerData(BaseModel):
+    viewer: _Viewer
 
 
 class _Team(BaseModel):
@@ -78,6 +75,7 @@ class _Teams(BaseModel):
 
 
 class _TeamData(BaseModel):
+    viewer: _Viewer
     teams: _Teams
 
 
@@ -99,6 +97,7 @@ class _IssuesData(BaseModel):
 
 
 class _User(BaseModel):
+    id: str
     name: str
 
 
@@ -106,7 +105,7 @@ class _Comment(BaseModel):
     id: str
     body: str
     user: _User | None
-    """Null for comments posted by integrations and agents."""
+    """Null for comments posted by integrations."""
 
 
 class _Comments(BaseModel):
@@ -122,26 +121,12 @@ class _CommentsData(BaseModel):
     issue: _IssueComments
 
 
-def _data[DataT: BaseModel](
-    response: httpx.Response, answer: type[_Answer[DataT]]
-) -> DataT:
-    # Linear reports a rejected query as HTTP 400 with the reason in the body.
-    if response.status_code != httpx.codes.BAD_REQUEST:
-        response.raise_for_status()
-    parsed = answer.model_validate_json(response.content)
-    if parsed.errors or parsed.data is None:
-        raise RuntimeError(
-            "Linear rejected a query: "
-            + "; ".join(error.message for error in parsed.errors)
-        )
-    return parsed.data
-
-
 class LinearIssuesTrigger:
     """Unfinished issues of the Linear team with key `team` carrying `label`.
 
-    Runs work in the GitHub repository `repo` ("owner/name"). The API key is
-    read from LINEAR_API_KEY when the trigger is constructed.
+    Runs work in the GitHub repository `repo` ("owner/name"). It acts as the
+    Linear OAuth app whose credentials are read from LINEAR_CLIENT_ID and
+    LINEAR_CLIENT_SECRET when the trigger is constructed.
 
     `transport` exists so tests can replace the network; workflow code never
     passes it.
@@ -155,98 +140,78 @@ class LinearIssuesTrigger:
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        key = os.environ.get(LINEAR_API_KEY_ENV)
-        if not key:
-            raise MissingApiKeyError(f"{LINEAR_API_KEY_ENV} is not set")
-        self._key = key
+        self._linear = Linear(transport)
         self._team = team
         self._label = label
         self._repo = repo
-        self._transport = transport
-
-    def _client(self) -> httpx.Client:
-        return httpx.Client(
-            headers={"Authorization": self._key}, transport=self._transport
-        )
+        self._own_id: str | None = None
 
     def check(self) -> None:
-        """Check LINEAR_API_KEY is accepted and can see the team."""
-        with self._client() as client:
-            response = client.post(
-                API_URL, json={"query": _TEAM, "variables": {"team": self._team}}
-            )
-        if response.status_code in (httpx.codes.UNAUTHORIZED, httpx.codes.FORBIDDEN):
+        """Check the app's credentials are accepted and it can see the team."""
+        data = self._linear.query(_TEAM, {"team": self._team}, Answer[_TeamData])
+        self._own_id = data.viewer.id
+        if not data.teams.nodes:
             raise TriggerCheckError(
-                f"Linear rejected {LINEAR_API_KEY_ENV} (HTTP {response.status_code})"
+                f"the Linear app {CLIENT_ID_ENV} names cannot see a team with key "
+                f"{self._team!r}. Check the key, and the app's team access."
             )
-        if not _data(response, _Answer[_TeamData]).teams.nodes:
-            raise TriggerCheckError(
-                f"{LINEAR_API_KEY_ENV} cannot see a Linear team with key {self._team!r}"
-            )
+
+    def _is_own(self, user: _User) -> bool:
+        if self._own_id is None:
+            self._own_id = self._linear.query(
+                _VIEWER, {}, Answer[_ViewerData]
+            ).viewer.id
+        return user.id == self._own_id
 
     def poll(self) -> list[WorkItem]:
         items: list[WorkItem] = []
         after: str | None = None
-        with self._client() as client:
-            while True:
-                response = client.post(
-                    API_URL,
-                    json={
-                        "query": _ISSUES,
-                        "variables": {
-                            "team": self._team,
-                            "label": self._label,
-                            "after": after,
-                        },
-                    },
+        while True:
+            page = self._linear.query(
+                _ISSUES,
+                {"team": self._team, "label": self._label, "after": after},
+                Answer[_IssuesData],
+            ).issues
+            items += [
+                WorkItem(
+                    external_id=issue.id,
+                    title=issue.title,
+                    body=issue.description or "",
+                    url=issue.url,
+                    repo_url=f"https://github.com/{self._repo}.git",
+                    ref=issue.identifier,
                 )
-                page = _data(response, _Answer[_IssuesData]).issues
-                items += [
-                    WorkItem(
-                        external_id=issue.id,
-                        title=issue.title,
-                        body=issue.description or "",
-                        url=issue.url,
-                        repo_url=f"https://github.com/{self._repo}.git",
-                        ref=issue.identifier,
-                    )
-                    for issue in page.nodes
-                ]
-                if not page.page_info.has_next_page:
-                    return items
-                after = page.page_info.end_cursor
+                for issue in page.nodes
+            ]
+            if not page.page_info.has_next_page:
+                return items
+            after = page.page_info.end_cursor
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
         if since.tzinfo is None:
             raise ValueError("since must be timezone-aware")
         comments: list[Comment] = []
         after: str | None = None
-        with self._client() as client:
-            while True:
-                response = client.post(
-                    API_URL,
-                    json={
-                        "query": _COMMENTS,
-                        "variables": {
-                            "id": item_external_id,
-                            "since": since.isoformat(),
-                            "after": after,
-                        },
-                    },
+        while True:
+            page = self._linear.query(
+                _COMMENTS,
+                {"id": item_external_id, "since": since.isoformat(), "after": after},
+                Answer[_CommentsData],
+            ).issue.comments
+            # The run's own steps comment as the same app, and those comments
+            # must not come back to the agent as a person's guidance.
+            comments += [
+                Comment(
+                    external_id=comment.id,
+                    author=comment.user.name,
+                    body=comment.body,
                 )
-                page = _data(response, _Answer[_CommentsData]).issue.comments
-                comments += [
-                    Comment(
-                        external_id=comment.id,
-                        author=comment.user.name,
-                        body=comment.body,
-                    )
-                    for comment in page.nodes
-                    if comment.user is not None
-                ]
-                if not page.page_info.has_next_page:
-                    return comments
-                after = page.page_info.end_cursor
+                for comment in page.nodes
+                if comment.user is not None and not self._is_own(comment.user)
+            ]
+            if not page.page_info.has_next_page:
+                return comments
+            after = page.page_info.end_cursor
 
 
 @dataclass(frozen=True)

@@ -29,6 +29,8 @@ class Settings(BaseSettings):
         "GITHUB_TOKEN",
         "ANTHROPIC_API_KEY",
         "CLAUDE_CODE_OAUTH_TOKEN",
+        "LINEAR_CLIENT_ID",
+        "LINEAR_CLIENT_SECRET",
     ]
     """Environment variables copied into every step container when set,
     comma-separated."""

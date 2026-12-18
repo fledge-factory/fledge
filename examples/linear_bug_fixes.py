@@ -9,7 +9,7 @@ and checks the repository requires have passed.
 `merged_when_able` is a custom wait: the built-in `merged`, with the merge
 added.
 
-Add LINEAR_API_KEY to `.env` for the trigger.
+Add LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET to `.env` for the trigger.
 """
 
 from fledge import Agent, Run, Verdict, WaitContext, until, wait, workflow

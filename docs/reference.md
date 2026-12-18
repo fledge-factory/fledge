@@ -16,7 +16,7 @@ Fledge is configured with environment variables. With the bundled
 | `FLEDGE_POLL_INTERVAL_SECONDS` | `30` | How often triggers and waits are polled. |
 | `FLEDGE_STEP_TIMEOUT_MINUTES` | `60` | How long one step or agent prompt may run. |
 | `FLEDGE_STEP_MEMORY_LIMIT` | None | Memory cap for each step container, such as `2g`. A step that goes over the cap is killed by Docker and the step fails. |
-| `FLEDGE_STEP_SECRETS` | `GITHUB_TOKEN,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN` | Variables passed to step containers, comma-separated. |
+| `FLEDGE_STEP_SECRETS` | `GITHUB_TOKEN,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN,LINEAR_CLIENT_ID,LINEAR_CLIENT_SECRET` | Variables passed to step containers, comma-separated. |
 | `FLEDGE_WORKFLOWS_DIR` | `workflows` | Directory of workflow files. |
 | `FLEDGE_IMAGE` | `fledge:dev` | Image for step containers. |
 | `FLEDGE_API_URL` | `http://fledge:8000` | Where step containers reach `fledge serve`. |
@@ -29,7 +29,7 @@ Fledge is configured with environment variables. With the bundled
 | Variable | Used for |
 | --- | --- |
 | `GITHUB_TOKEN` | Reading issues, cloning, pushing, pull requests and CI status. |
-| `LINEAR_API_KEY` | Reading Linear issues and their comments, for the `LinearIssues` trigger. |
+| `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET` | Reading Linear issues and commenting on them as your Linear app. Create an OAuth application in Linear's API settings and turn on client credentials tokens. |
 | `ANTHROPIC_API_KEY` | Claude Code, with an API key. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code, with a Pro or Max subscription. Get one from `claude setup-token`. |
 | `CODEX_API_KEY` | Codex, with an API key. Add it to `FLEDGE_STEP_SECRETS` as well. |
