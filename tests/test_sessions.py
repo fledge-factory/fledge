@@ -64,8 +64,8 @@ class FakeHandle:
     def after_turn(self, session: Session) -> None:
         acted(self.key, f"after a turn of {session.agent.name}")
 
-    def respond(self, message: str) -> None:
-        acted(self.key, f"reply: {message}")
+    def respond(self, session: Session, message: str) -> None:
+        acted(self.key, f"reply from {session.agent.name}: {message}")
 
 
 @wait
@@ -74,10 +74,12 @@ def approved(ctx: WaitContext) -> Verdict:
     return Pending()
 
 
-def feedback(body: str, handle: str | None = None) -> JsonValue:
+def feedback(
+    body: str, handle: str | None = None, sender: str | None = None
+) -> JsonValue:
     return {
         "kind": "feedback",
-        "items": [{"author": "ann", "body": body, "handle": handle}],
+        "items": [{"author": "ann", "body": body, "handle": handle, "sender": sender}],
     }
 
 
@@ -161,7 +163,7 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", PULL, "reply: renamed"),
+        ("acted", PULL, "reply from fixer: renamed"),
         ("approved",),
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
@@ -198,7 +200,44 @@ def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", ISSUE, "reply: used tabs"),
+        ("acted", ISSUE, "reply from fixer: used tabs"),
+    ]
+
+
+def test_run_does_not_prompt_an_agent_with_its_own_words() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.connect(FakeHandle(PULL))
+        session.run(until=approved(), max_rounds=1)
+
+    outcome, calls = drive(
+        flow,
+        [
+            feedback("I renamed it", PULL, sender="fixer"),
+            feedback("looks wrong", PULL, sender="reviewer"),
+            turn("fixed"),
+            None,
+            None,
+            PASSED,
+        ],
+    )
+
+    # The agent's own comment used no round and started no turn.
+    assert outcome == Succeeded()
+    assert [call.name for call in calls] == [
+        "approved",
+        "approved",
+        "fixer",
+        "acted",
+        "acted",
+        "approved",
+    ]
+    assert [call.args["since"] for call in calls if call.kind == "wait"] == [
+        START.isoformat(),
+        finished_at(0).isoformat(),
+        finished_at(1).isoformat(),
     ]
 
 

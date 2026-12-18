@@ -700,6 +700,32 @@ def test_comment_edits_its_own_comment_with_the_same_key(
     assert github.writes == [write]
 
 
+@pytest.mark.parametrize(
+    ("key", "body"),
+    [
+        (None, "new\n\n<!-- fledge-agent:security -->"),
+        ("risk", "new\n\n<!-- fledge:risk -->\n<!-- fledge-agent:security -->"),
+    ],
+)
+def test_an_agents_comment_is_marked_with_its_name(
+    repo: Repo, key: str | None, body: str
+) -> None:
+    github = FakeComments()
+
+    pulls.post_comment(github.client(), pull_request(repo), "new", key, "security")
+
+    assert github.writes == [("POST", f"{REPO}/issues/5/comments", body)]
+
+
+def test_comment_refuses_an_agent_name_that_would_break_its_marker(
+    repo: Repo,
+) -> None:
+    with pytest.raises(ValueError, match="agent that comments"):
+        pulls.post_comment(
+            FakeComments().client(), pull_request(repo), "new", None, "a b"
+        )
+
+
 def test_comment_refuses_a_key_that_would_break_its_marker(repo: Repo) -> None:
     with pytest.raises(ValueError, match="key must be"):
         pulls.post_comment(FakeComments().client(), pull_request(repo), "new", "-->")
@@ -892,6 +918,80 @@ def test_checks_green(
     repo: Repo, github: FakeGitHub, now: datetime, expected: object
 ) -> None:
     assert pulls.ci_verdict(github.client(), pull_request(repo), SINCE, now) == expected
+
+
+@pytest.mark.parametrize(
+    ("github", "authors"),
+    [
+        pytest.param(
+            FakeGitHub(
+                check_runs=[check_run(1, "test", status="in_progress")],
+                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
+            ),
+            ["alice"],
+            id="while-checks-run",
+        ),
+        pytest.param(
+            FakeGitHub(
+                check_runs=[check_run(1, "test", conclusion="failure")],
+                logs={1: "boom"},
+                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
+            ),
+            ["alice", "test"],
+            id="alongside-a-failure",
+        ),
+        pytest.param(
+            FakeGitHub(
+                check_runs=[check_run(1, "test")],
+                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
+            ),
+            ["alice"],
+            id="when-checks-pass",
+        ),
+    ],
+)
+def test_checks_green_reports_what_was_said_since_the_last_feedback(
+    repo: Repo, github: FakeGitHub, authors: list[str]
+) -> None:
+    verdict = pulls.ci_verdict(github.client(), pull_request(repo), SINCE, SINCE, SINCE)
+
+    assert isinstance(verdict, Feedback)
+    assert [item.author for item in verdict.items] == authors
+
+
+@pytest.mark.parametrize(
+    ("github", "expected"),
+    [
+        pytest.param(
+            FakeGitHub(merged_at=AFTER, state="closed"), Passed(), id="merged"
+        ),
+        pytest.param(FakeGitHub(state="closed"), Passed(), id="closed-unmerged"),
+        pytest.param(FakeGitHub(), Pending(), id="nothing-new"),
+        pytest.param(
+            FakeGitHub(
+                check_runs=[check_run(1, "test", conclusion="failure")],
+                logs={1: "boom"},
+            ),
+            Pending(),
+            id="failing-checks-are-not-a-reviewers",
+        ),
+        pytest.param(
+            FakeGitHub(issue_comments=[issue_comment("alice", "Why?", AFTER)]),
+            Feedback([FeedbackItem("alice", "Why?", PR_KEY)]),
+            id="new-comment",
+        ),
+    ],
+)
+def test_closed(repo: Repo, github: FakeGitHub, expected: object) -> None:
+    verdict = pulls.closed_verdict(
+        github.client(),
+        pull_request(repo),
+        SINCE,
+        lambda at: None,
+        record_pull_request=lambda url, state: None,
+    )
+
+    assert verdict == expected
 
 
 def test_checks_green_reports_a_conflict_with_the_base_alongside_failures(
@@ -1097,6 +1197,19 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                 ]
             ),
             id="token-owner-comments-count",
+        ),
+        pytest.param(
+            FakeGitHub(
+                issue_comments=[
+                    issue_comment(
+                        "fledge-bot",
+                        "Check the query\n\n<!-- fledge-agent:security -->",
+                        AFTER,
+                    )
+                ]
+            ),
+            Feedback([FeedbackItem("security", "Check the query", PR_KEY, "security")]),
+            id="an-agents-comment-names-the-agent",
         ),
         pytest.param(
             FakeGitHub(
@@ -1377,7 +1490,12 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
     assert "--draft" in open_prompt
     assert list(calls[2].handles) == [PR_KEY]
     assert calls[3].args["handles"] == [PR_KEY]
-    assert calls[6].args == {"pr": pr_json(repo), "body": "Renamed it.", "key": None}
+    assert calls[6].args == {
+        "pr": pr_json(repo),
+        "body": "Renamed it.",
+        "key": None,
+        "agent": "implementer",
+    }
 
 
 def test_open_pull_request_without_draft_does_not_ask_for_one(tmp_path: Path) -> None:
