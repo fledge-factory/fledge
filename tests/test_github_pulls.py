@@ -41,6 +41,7 @@ REPO = "/repos/acme/api"
 SHA = "a" * 40
 SINCE = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 PR_KEY = "github.pull_request:5"
+BRANCH_KEY = "github.branch:https://github.com/acme/api:fledge/abc"
 AFTER_GRACE = SINCE + timedelta(minutes=10)
 BEFORE = "2026-11-01T11:59:00Z"
 AFTER = "2026-11-01T12:01:00Z"
@@ -956,45 +957,6 @@ def test_checks_green(
 
 
 @pytest.mark.parametrize(
-    ("github", "authors"),
-    [
-        pytest.param(
-            FakeGitHub(
-                check_runs=[check_run(1, "test", status="in_progress")],
-                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
-            ),
-            ["alice"],
-            id="while-checks-run",
-        ),
-        pytest.param(
-            FakeGitHub(
-                check_runs=[check_run(1, "test", conclusion="failure")],
-                logs={1: "boom"},
-                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
-            ),
-            ["alice", "test"],
-            id="alongside-a-failure",
-        ),
-        pytest.param(
-            FakeGitHub(
-                check_runs=[check_run(1, "test")],
-                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
-            ),
-            ["alice"],
-            id="when-checks-pass",
-        ),
-    ],
-)
-def test_checks_green_reports_what_was_said_since_the_last_feedback(
-    repo: Repo, github: FakeGitHub, authors: list[str]
-) -> None:
-    verdict = pulls.ci_verdict(github.client(), pull_request(repo), SINCE, SINCE, SINCE)
-
-    assert isinstance(verdict, Feedback)
-    assert [item.author for item in verdict.items] == authors
-
-
-@pytest.mark.parametrize(
     ("github", "expected"),
     [
         pytest.param(
@@ -1012,8 +974,8 @@ def test_checks_green_reports_what_was_said_since_the_last_feedback(
         ),
         pytest.param(
             FakeGitHub(issue_comments=[issue_comment("alice", "Why?", AFTER)]),
-            Feedback([FeedbackItem("alice", "Why?", PR_KEY)]),
-            id="new-comment",
+            Pending(),
+            id="comments-come-from-the-handle",
         ),
     ],
 )
@@ -1021,7 +983,6 @@ def test_closed(repo: Repo, github: FakeGitHub, expected: object) -> None:
     verdict = pulls.closed_verdict(
         github.client(),
         pull_request(repo),
-        SINCE,
         lambda at: None,
         record_pull_request=lambda url, state: None,
     )
@@ -1205,8 +1166,47 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
         pytest.param(FakeGitHub(state="closed"), Stopped(), id="closed-unmerged"),
         pytest.param(FakeGitHub(), Pending(), id="nothing-new"),
         pytest.param(
+            FakeGitHub(
+                issue_comments=[issue_comment("alice", "Rename it", AFTER)],
+                check_runs=[check_run(3, "ci", conclusion="failure", app="other")],
+            ),
+            Feedback(
+                [
+                    FeedbackItem(
+                        "ci",
+                        "ci concluded failure.\n\n"
+                        "Details: https://github.com/acme/api/runs/3",
+                    ),
+                ]
+            ),
+            id="failing-checks-and-not-what-was-said",
+        ),
+    ],
+)
+def test_merged(repo: Repo, github: FakeGitHub, expected: object) -> None:
+    merges: list[datetime] = []
+
+    recorded: list[tuple[str, PullRequestState]] = []
+    verdict = pulls.review_verdict(
+        github.client(),
+        pull_request(repo),
+        merges.append,
+        record_pull_request=lambda url, state: recorded.append((url, state)),
+    )
+
+    assert verdict == expected
+    # Only a merge is recorded, and with the time GitHub gives for it.
+    merged_at = [] if github.merged_at is None else [SINCE + timedelta(minutes=1)]
+    assert merges == merged_at
+    assert recorded == [(pull_request(repo).url, github.summary)]
+
+
+@pytest.mark.parametrize(
+    ("github", "expected"),
+    [
+        pytest.param(
             FakeGitHub(issue_comments=[issue_comment("alice", "Rename it", AFTER)]),
-            Feedback([FeedbackItem("alice", "Rename it", PR_KEY)]),
+            [FeedbackItem("alice", "Rename it", PR_KEY)],
             id="new-human-comment",
         ),
         pytest.param(
@@ -1217,7 +1217,7 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                     issue_comment("dependabot[bot]", "Bump", AFTER, kind="Bot"),
                 ]
             ),
-            Pending(),
+            [],
             id="fledge-and-bot-comments-ignored",
         ),
         pytest.param(
@@ -1225,12 +1225,10 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                 issue_comments=[issue_comment("fledge-bot", "Add a docstring", AFTER)],
                 review_comments=[review_comment("fledge-bot", "Rename", AFTER, 4)],
             ),
-            Feedback(
-                [
-                    FeedbackItem("fledge-bot", "On src/app.py line 4:\nRename", PR_KEY),
-                    FeedbackItem("fledge-bot", "Add a docstring", PR_KEY),
-                ]
-            ),
+            [
+                FeedbackItem("fledge-bot", "On src/app.py line 4:\nRename", PR_KEY),
+                FeedbackItem("fledge-bot", "Add a docstring", PR_KEY),
+            ],
             id="token-owner-comments-count",
         ),
         pytest.param(
@@ -1243,7 +1241,7 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                     )
                 ]
             ),
-            Feedback([FeedbackItem("security", "Check the query", PR_KEY, "security")]),
+            [FeedbackItem("security", "Check the query", PR_KEY, "security")],
             id="an-agents-comment-names-the-agent",
         ),
         pytest.param(
@@ -1253,7 +1251,7 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                     issue_comment("alice", "exactly then", "2026-11-01T12:00:00Z"),
                 ]
             ),
-            Pending(),
+            [],
             id="old-comments-ignored",
         ),
         pytest.param(
@@ -1267,12 +1265,10 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                     review("gina", "CHANGES_REQUESTED", "old", BEFORE),
                 ]
             ),
-            Feedback(
-                [
-                    FeedbackItem("bob", "Changes requested.", PR_KEY),
-                    FeedbackItem("dave", "Nice, one nit", PR_KEY),
-                ]
-            ),
+            [
+                FeedbackItem("bob", "Changes requested.", PR_KEY),
+                FeedbackItem("dave", "Nice, one nit", PR_KEY),
+            ],
             id="reviews",
         ),
         pytest.param(
@@ -1283,52 +1279,43 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
                     review_comment("bob", "Old", BEFORE, 1),
                 ]
             ),
-            Feedback(
-                [
-                    FeedbackItem("bob", "On src/app.py line 12:\nOff by one", PR_KEY),
-                    FeedbackItem("bob", "On src/app.py line 3:\nOutdated", PR_KEY),
-                ]
-            ),
+            [
+                FeedbackItem("bob", "On src/app.py line 12:\nOff by one", PR_KEY),
+                FeedbackItem("bob", "On src/app.py line 3:\nOutdated", PR_KEY),
+            ],
             id="review-comments-name-file-and-line",
         ),
         pytest.param(
             FakeGitHub(
                 issue_comments=[issue_comment("alice", "second", LATER)],
                 reviews=[review("bob", "COMMENTED", "first", AFTER)],
-                check_runs=[check_run(3, "ci", conclusion="failure", app="other")],
             ),
-            Feedback(
-                [
-                    FeedbackItem("bob", "first", PR_KEY),
-                    FeedbackItem("alice", "second", PR_KEY),
-                    FeedbackItem(
-                        "ci",
-                        "ci concluded failure.\n\n"
-                        "Details: https://github.com/acme/api/runs/3",
-                    ),
+            [
+                FeedbackItem("bob", "first", PR_KEY),
+                FeedbackItem("alice", "second", PR_KEY),
+            ],
+            id="in-order",
+        ),
+        pytest.param(
+            FakeGitHub(
+                issue_comments=[
+                    issue_comment(
+                        "fledge[bot]",
+                        "Check the query\n\n<!-- fledge-agent:security -->",
+                        AFTER,
+                        kind="Bot",
+                    )
                 ]
             ),
-            id="in-order-then-failing-checks",
+            [FeedbackItem("security", "Check the query", PR_KEY, "security")],
+            id="an-agents-comment-counts-when-fledge-posts-as-an-app",
         ),
     ],
 )
-def test_merged(repo: Repo, github: FakeGitHub, expected: object) -> None:
-    merges: list[datetime] = []
-
-    recorded: list[tuple[str, PullRequestState]] = []
-    verdict = pulls.review_verdict(
-        github.client(),
-        pull_request(repo),
-        SINCE,
-        merges.append,
-        record_pull_request=lambda url, state: recorded.append((url, state)),
-    )
-
-    assert verdict == expected
-    # Only a merge is recorded, and with the time GitHub gives for it.
-    merged_at = [] if github.merged_at is None else [SINCE + timedelta(minutes=1)]
-    assert merges == merged_at
-    assert recorded == [(pull_request(repo).url, github.summary)]
+def test_a_pull_request_reports_what_was_said_on_it(
+    repo: Repo, github: FakeGitHub, expected: object
+) -> None:
+    assert pulls.said(github.client(), pull_request(repo), SINCE) == expected
 
 
 def test_merged_reports_a_conflict_with_the_base(repo: Repo) -> None:
@@ -1337,7 +1324,6 @@ def test_merged_reports_a_conflict_with_the_base(repo: Repo) -> None:
     verdict = pulls.review_verdict(
         github.client(),
         pull_request(repo),
-        SINCE,
         ignore_merge,
         record_pull_request=ignore_pull_request,
     )
@@ -1359,7 +1345,6 @@ def test_merged_waits_while_github_works_out_mergeability(repo: Repo) -> None:
     verdict = pulls.review_verdict(
         github.client(),
         pull_request(repo),
-        SINCE,
         ignore_merge,
         record_pull_request=ignore_pull_request,
     )
@@ -1367,16 +1352,10 @@ def test_merged_waits_while_github_works_out_mergeability(repo: Repo) -> None:
     assert verdict == Pending()
 
 
-def test_merged_asks_for_comments_since_the_loop_last_had_feedback(repo: Repo) -> None:
+def test_a_pull_request_is_asked_for_comments_since_the_given_time(repo: Repo) -> None:
     github = FakeGitHub()
 
-    pulls.review_verdict(
-        github.client(),
-        pull_request(repo),
-        SINCE,
-        ignore_merge,
-        record_pull_request=ignore_pull_request,
-    )
+    pulls.said(github.client(), pull_request(repo), SINCE)
 
     comment_requests = [r for r in github.requests if r.url.path.endswith("comments")]
     assert len(comment_requests) == 2
@@ -1470,9 +1449,19 @@ def test_open_pull_request_and_push_prompt_the_agent_then_verify(
     assert "merge" in push_prompt
 
 
+@pytest.mark.usefixtures("token")
 def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    github = FakeGitHub(
+        issue_comments=[
+            issue_comment("alice", "Rename it", AFTER),
+            issue_comment(
+                "fledge-bot", "On it\n\n<!-- fledge-agent:implementer -->", AFTER
+            ),
+        ]
+    )
+    monkeypatch.setattr(api, "client", lambda token: github.client())
     repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
     pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
 
@@ -1521,8 +1510,24 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
     open_prompt = calls[0].args["prompt"]
     assert isinstance(open_prompt, str)
     assert "--draft" in open_prompt
-    assert list(calls[2].handles) == [PR_KEY]
-    assert calls[3].args["handles"] == [PR_KEY]
+    # Opening the pull request connected its branch; the workflow connected
+    # the conversation.
+    assert list(calls[2].handles) == [BRANCH_KEY, PR_KEY]
+    assert calls[3].args["handles"] == [BRANCH_KEY, PR_KEY]
+    # While the session waits, the pull request reports what others said on
+    # it, and not what the session wrote itself.
+    assert calls[2].poll is not None
+    assert calls[2].poll(SINCE, ignore_merge, ignore_pull_request) == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "alice",
+                "body": "Rename it",
+                "handle": PR_KEY,
+                "sender": None,
+            }
+        ],
+    }
     assert calls[5].args == {
         "pr": pr_json(repo),
         "body": "Renamed it.",
@@ -1540,7 +1545,7 @@ def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
     @workflow(trigger=GitHubIssues("acme/api", "fledge"))
     def fix(run: Run) -> None:
         session = implementer.session(repo)
-        session.connect(pr)
+        session.connect(pr.branch)
         session.prompt("Fix it.")
 
     run = Run(uuid4(), WORK)
@@ -1568,6 +1573,27 @@ def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
     push_prompt = calls[2].args["prompt"]
     assert isinstance(push_prompt, str)
     assert "merge" in push_prompt
+
+
+def test_a_session_connected_only_to_the_conversation_never_pushes(
+    tmp_path: Path,
+) -> None:
+    repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
+    pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+
+    @workflow(trigger=GitHubIssues("acme/api", "fledge"))
+    def review(run: Run) -> None:
+        session = implementer.session(repo, name="reviewer")
+        session.connect(pr)
+        session.prompt("Review it.")
+
+    run = Run(uuid4(), WORK)
+    outcome = engine.replay(review, run, SINCE, [])
+    assert isinstance(outcome, engine.Suspended)
+    assert outcome.call.args["session"] == "reviewer"
+    journal = [entry(run, outcome.call, {"message": "Fine.", "structured": None})]
+
+    assert engine.replay(review, run, SINCE, journal) == engine.Succeeded()
 
 
 def test_open_pull_request_without_draft_does_not_ask_for_one(tmp_path: Path) -> None:

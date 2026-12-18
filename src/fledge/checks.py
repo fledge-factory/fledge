@@ -20,7 +20,7 @@ class FeedbackItem:
     handle: str | None = None
     """The key of the handle it came from, if a reply can be posted there."""
     sender: str | None = None
-    """The name of the agent that wrote it, if one of Fledge's agents did."""
+    """The name of the session that wrote it, if one of Fledge's agents did."""
 
 
 # The `kind` fields let a verdict be told apart once it is stored as JSON.
@@ -43,6 +43,15 @@ class Pending:
 @dataclass(frozen=True)
 class Stopped:
     kind: Literal["stopped"] = "stopped"
+
+
+type Source = Callable[[datetime], Sequence[FeedbackItem]]
+"""Reports what was said after the given time. Called by the control plane
+while it polls, so it may do I/O."""
+
+
+def _heard(sources: Sequence[Source], since: datetime) -> list[FeedbackItem]:
+    return [item for source in sources for item in source(since)]
 
 
 Verdict = Passed | Feedback | Pending | Stopped
@@ -180,7 +189,8 @@ class _WaitCheck:
     kwargs: Mapping[str, object]
     poll_interval: timedelta | None
 
-    def evaluate(self, since: datetime) -> Settled:
+    def evaluate(self, since: datetime, sources: Sequence[Source] = ()) -> Settled:
+        """With `sources`, what they report is feedback too, until the wait settles."""
         run = engine.current_run()
 
         def poll(
@@ -190,6 +200,11 @@ class _WaitCheck:
         ) -> JsonValue:
             ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
             verdict = self.fn(ctx, *self.args, **self.kwargs)
+            if not isinstance(verdict, Passed | Stopped):
+                heard = _heard(sources, since)
+                if isinstance(verdict, Feedback):
+                    heard += verdict.items
+                verdict = Feedback(heard) if heard else Pending()
             if isinstance(verdict, Pending):
                 return None
             dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")
@@ -208,6 +223,46 @@ class _WaitCheck:
             poll_interval=self.poll_interval,
         )
         return _SETTLED.validate_python(result)
+
+
+def events(ctx: WaitContext) -> Verdict:
+    """Names the wait that `evaluate_with` records to ask sources what is new."""
+    del ctx
+    return Passed()
+
+
+def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> Settled:
+    """Evaluate `check` once, with what `sources` report since `since` as
+    feedback too.
+
+    A check the control plane polls is polled together with the sources, and
+    settles on whichever has something first. Any other check takes a step to
+    evaluate, so the sources are asked once beforehand, and the check is
+    evaluated only if they have nothing.
+    """
+    if not sources:
+        return check.evaluate(since)
+    if isinstance(check, _WaitCheck):
+        return check.evaluate(since, sources)
+
+    def poll(
+        started_at: datetime,
+        record_merge: Callable[[datetime], None],
+        record_pull_request: Callable[[str, PullRequestState], None],
+    ) -> JsonValue:
+        del started_at, record_merge, record_pull_request
+        heard = _heard(sources, since)
+        verdict = Feedback(heard) if heard else Passed()
+        dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")
+        return dumped
+
+    result = engine.record(
+        "wait", "events", engine.ref(events), {"since": since.isoformat()}, poll=poll
+    )
+    heard = _SETTLED.validate_python(result)
+    if isinstance(heard, Feedback):
+        return heard
+    return check.evaluate(since)
 
 
 type WaitFunction[**P] = Callable[Concatenate[WaitContext, P], Verdict]
