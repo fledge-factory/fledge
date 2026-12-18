@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import JsonValue, TypeAdapter
 
-from fledge import engine
+from fledge import engine, toolserver
 from fledge.agents import Agent, Review, run_turn
 from fledge.builtin.triggers import GitHubIssues
 from fledge.checks import Feedback, FeedbackItem, until
@@ -25,6 +25,8 @@ from fledge.engine import (
 )
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
+from fledge.tools import Tool
+from fledge.toolserver import Called
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 WORK = WorkItem(
@@ -71,10 +73,17 @@ class FakeHarness:
 
     structured: JsonValue = None
     fails_on_turn: int | None = None
+    calls_on_turn: int | None = None
+    """The turn in which it calls every tool it was given, as the tool server
+    records calls."""
 
     def run_turn(self, turn: Turn, on_event: Callable[[str], None]) -> TurnResult:
         TURNS.append(turn)
         number = len(TURNS)
+        if number == self.calls_on_turn:
+            for tool in turn.tools:
+                called = Called(tool.name, tool.handle)
+                toolserver.record_call(turn.state_dir, called)
         if number == self.fails_on_turn:
             raise RuntimeError(f"turn {number} failed")
         on_event(f"turn {number}")
@@ -89,7 +98,11 @@ def agent_json(
     return {
         "name": name,
         "harness_type": "test_agents:FakeHarness",
-        "harness": {"structured": structured, "fails_on_turn": fails_on_turn},
+        "harness": {
+            "structured": structured,
+            "fails_on_turn": fails_on_turn,
+            "calls_on_turn": None,
+        },
     }
 
 
@@ -107,12 +120,17 @@ reviewer = Agent("reviewer", FakeHarness())
 
 
 def turn_output(
-    message: str, structured: JsonValue = None, delivered: Sequence[str] = ()
-) -> JsonValue:
+    message: str,
+    structured: JsonValue = None,
+    delivered: Sequence[str] = (),
+    *,
+    used: Sequence[str] = (),
+) -> dict[str, JsonValue]:
     return {
         "message": message,
         "structured": structured,
         "delivered": list(delivered),
+        "used": list(used),
     }
 
 
@@ -181,6 +199,8 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "repo": REPO_JSON,
         "schema": None,
         "handles": [],
+        "session": "implementer",
+        "tools": [],
     }
 
 
@@ -317,6 +337,8 @@ def turn_args(
         },
         "schema": schema,
         "handles": [],
+        "session": "dev",
+        "tools": [],
     }
 
 
@@ -406,3 +428,45 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
         run_turn.execute(ctx, args)
 
     assert ctx.usages == [("dev", usage_of(1))]
+
+
+def tool_json(name: str, handle: str) -> JsonValue:
+    tool = Tool(name, f"The {name} tool.", {"type": "object"}, handle, "x:y", {})
+    return TypeAdapter(Tool).dump_python(tool, mode="json")
+
+
+def calling_agent(calls_on_turn: int) -> JsonValue:
+    return {
+        "name": "dev",
+        "harness_type": "test_agents:FakeHarness",
+        "harness": {"calls_on_turn": calls_on_turn},
+    }
+
+
+def test_run_turn_gives_the_harness_the_tools_and_reports_the_handles_used(
+    ctx: FakeContext,
+) -> None:
+    ctx.pending_guidance = [[comment("add tests")]]
+    args = turn_args(ctx.workspace, "start") | {
+        "agent": calling_agent(1),
+        "tools": [tool_json("comment", "github.pull_request:5")],
+    }
+
+    output = run_turn.execute(ctx, args)
+
+    assert [[tool.name for tool in turn.tools] for turn in TURNS] == [["comment"]] * 2
+    assert output == turn_output(
+        "done 2", delivered=["web"], used=["github.pull_request:5"]
+    )
+
+
+def test_run_turn_counts_only_the_calls_of_its_own_turns(ctx: FakeContext) -> None:
+    args = turn_args(ctx.workspace, "start") | {
+        "tools": [tool_json("comment", "github.pull_request:5")]
+    }
+
+    first = run_turn.execute(ctx, args | {"agent": calling_agent(1)})
+    second = run_turn.execute(ctx, args | {"agent": calling_agent(0)})
+
+    assert first == turn_output("done 1", used=["github.pull_request:5"])
+    assert second == turn_output("done 2")

@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,6 +10,7 @@ from pydantic import JsonValue
 from fledge import core, engine
 from fledge.agents import Agent
 from fledge.checks import (
+    FeedbackItem,
     Passed,
     Pending,
     Stopped,
@@ -28,6 +29,7 @@ from fledge.engine import StepFailed, ref, step, workflow
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult
 from fledge.sessions import Session
+from fledge.tools import Tool
 from fledge.triggers import Source, Trigger
 from fledge.wire import API_URL_ENV, READY_PORTS_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
@@ -117,11 +119,19 @@ class _Harness:
 class _Ticket:
     key: str = TICKET
 
+    def events(self, session: Session, since: datetime) -> list[FeedbackItem]:
+        del session, since
+        return []
+
     def after_turn(self, session: Session) -> None:
         del session
 
     def respond(self, session: Session, message: str) -> None:
         del session, message
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        return ()
 
 
 @workflow(trigger=_NoTrigger())

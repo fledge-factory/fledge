@@ -4,7 +4,12 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from datetime import datetime
+
+    from fledge.checks import FeedbackItem
     from fledge.sessions import Session
+    from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -42,10 +47,21 @@ class Handle(Protocol):
         """Stable for the resource, and equal to `Event.handle` of its events."""
         ...
 
+    def events(self, session: "Session", since: "datetime") -> "Sequence[FeedbackItem]":
+        """What was said on the handle after `since`, for the session to act on.
+
+        Called by the control plane while the session waits, so it may do I/O.
+        """
+        ...
+
     def after_turn(self, session: "Session") -> None:
         """Called from a workflow after each of the session's turns."""
         ...
 
     def respond(self, session: "Session", message: str) -> None:
         """Post the session's reply to feedback that came from this handle."""
+        ...
+
+    def tools(self, session: "Session") -> "Sequence[Tool]":
+        """What the session's agent can do on this handle during a turn."""
         ...

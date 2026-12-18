@@ -7,7 +7,7 @@ real client with api.client from GITHUB_TOKEN.
 
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal, overload
@@ -33,6 +33,7 @@ from fledge.engine import RunStopped, step
 from fledge.git import clone, git
 from fledge.handles import work_item_key
 from fledge.sessions import Session
+from fledge.tools import Tool, ToolResult, bind
 
 logger = logging.getLogger(__name__)
 
@@ -88,11 +89,71 @@ class PullRequest:
         # that trigger polls reach a session connected to this pull request.
         return work_item_key(PULL_REQUEST_KIND, str(self.number))
 
+    @property
+    def branch(self) -> "Branch":
+        """The handle of the pull request's head branch, for a session whose
+        commits belong on it."""
+        return Branch(self.repo)
+
+    def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
+        del session
+        with api.client(api.token()) as client:
+            return said(client, self, since)
+
     def after_turn(self, session: Session) -> None:
-        push(session.agent, self)
+        """Nothing: reading and answering a pull request does not push to it."""
 
     def respond(self, session: Session, message: str) -> None:
-        comment(self, message, agent=session.agent.name)
+        comment(self, message, agent=session.name)
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        return [
+            bind(
+                comment_tool,
+                handle=self.key,
+                name="comment",
+                description=(
+                    f"Post a comment in the conversation of pull request "
+                    f"#{self.number} ({self.url}). Use it to tell the people "
+                    "following the pull request something."
+                ),
+                pr=self,
+                agent=session.name,
+            )
+        ]
+
+
+@dataclass(frozen=True)
+class Branch:
+    """A branch on origin that a session's commits are pushed to after each turn.
+
+    `open_pull_request` connects it to the session that opened the pull
+    request. A session that works on a pull request it did not open connects
+    `pr.branch` itself.
+    """
+
+    repo: Repo
+
+    @property
+    def key(self) -> str:
+        return f"github.branch:{self.repo.url}:{self.repo.branch}"
+
+    def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
+        del session, since
+        return []
+
+    def after_turn(self, session: Session) -> None:
+        # Fledge pushes what needs no judgement. The agent is asked only when
+        # there is uncommitted work or origin has commits to merge.
+        if push_commits(self.repo) == "needs_agent":
+            _push(session.agent, self.repo, session.name)
+
+    def respond(self, session: Session, message: str) -> None:
+        """Nothing: no one speaks on a branch."""
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        return []
 
 
 class _Head(BaseModel):
@@ -285,6 +346,38 @@ def check_pushed(repo: Repo, token: str) -> None:
         )
 
 
+PushOutcome = Literal["unchanged", "pushed", "needs_agent"]
+
+
+def push_fast_forward(repo: Repo, token: str) -> PushOutcome:
+    """Push the branch's new commits when that needs no judgement.
+
+    "needs_agent" means there is uncommitted work, or origin has commits the
+    local branch lacks, and an agent has to commit or merge first.
+    """
+    if git(repo.path, "status", "--porcelain"):
+        return "needs_agent"
+    ref = f"refs/heads/{repo.branch}"
+    local = git(repo.path, "rev-parse", "HEAD")
+    remote = git(repo.path, "ls-remote", "origin", ref, token=token)
+    if remote:
+        remote_sha = remote.split()[0]
+        if remote_sha == local:
+            return "unchanged"
+        git(repo.path, "fetch", "origin", ref, token=token)
+        if git(repo.path, "rev-list", "--count", f"{local}..{remote_sha}") != "0":
+            return "needs_agent"
+    git(repo.path, "push", "origin", f"HEAD:{ref}", token=token)
+    return "pushed"
+
+
+@step
+def push_commits(ctx: StepContext, repo: Repo) -> PushOutcome:
+    outcome = push_fast_forward(repo, api.token())
+    ctx.log(f"{repo.branch}: {outcome}")
+    return outcome
+
+
 def find_pull_request(client: httpx.Client, repo: Repo) -> PullRequest:
     """The one open pull request from the repository's working branch."""
     owner, name = _github_repo(repo.url)
@@ -332,21 +425,32 @@ def open_pull_request(
 ) -> PullRequest:
     """Have the agent push its branch and open a pull request, then find it.
 
-    Given a session, the agent and the repository are the session's.
+    Given a session, the agent and the repository are the session's, and the
+    session is connected to the pull request's branch: its later commits are
+    pushed after each turn.
     """
-    if isinstance(agent, Session):
-        agent, repo = agent.agent, agent.repo
-    elif repo is None:
-        raise TypeError("open_pull_request needs the repository the agent worked in")
     ticket_url = engine.current_run().work.url
+    if isinstance(agent, Session):
+        session = agent
+        prompt = _open_prompt(session.repo, ticket_url, draft=draft)
+        session.agent.turn(prompt, session.repo, None, (), session=session.name)
+        pr = verify_opened(session.repo)
+        session.connect(pr.branch)
+        return pr
+    if repo is None:
+        raise TypeError("open_pull_request needs the repository the agent worked in")
     agent.prompt(_open_prompt(repo, ticket_url, draft=draft), repo)
     return verify_opened(repo)
 
 
 def push(agent: Agent, pr: PullRequest) -> None:
     """Have the agent merge in the remote branch and push, then verify it did."""
-    agent.prompt(_push_prompt(pr.repo), pr.repo)
-    verify_pushed(pr.repo)
+    _push(agent, pr.repo, agent.name)
+
+
+def _push(agent: Agent, repo: Repo, session: str) -> None:
+    agent.turn(_push_prompt(repo), repo, None, (), session=session)
+    verify_pushed(repo)
 
 
 def _pull_request(client: httpx.Client, pr: PullRequest) -> _PullRequest:
@@ -509,6 +613,16 @@ def comment(
     with api.client(api.token()) as client:
         post_comment(client, pr, body, key, agent)
     ctx.log(f"commented on {pr.url}")
+
+
+def comment_tool(pr: PullRequest, agent: str, body: str) -> ToolResult:
+    """The pull request's `comment` tool. It runs in the control plane.
+
+    `agent` is the name of the session that was given the tool.
+    """
+    with api.client(api.token()) as client:
+        post_comment(client, pr, body, None, agent)
+    return ToolResult(f"commented on {pr.url}")
 
 
 def merge_pull_request(
@@ -685,16 +799,9 @@ def _conflict_feedback(pr: PullRequest) -> FeedbackItem:
 
 
 def ci_verdict(
-    client: httpx.Client,
-    pr: PullRequest,
-    started_at: datetime,
-    now: datetime,
-    since: datetime | None = None,
+    client: httpx.Client, pr: PullRequest, started_at: datetime, now: datetime
 ) -> Verdict:
-    """What `checks_green` reports, with the clock passed in.
-
-    With `since`, reviews and comments made after it are feedback too.
-    """
+    """What `checks_green` reports, with the clock passed in."""
     state = _pull_request(client, pr)
     if state.merged_at is not None:
         return Passed()
@@ -704,10 +811,8 @@ def ci_verdict(
     failures = list(ci.failures)
     if state.mergeable is False:
         failures.insert(0, _conflict_feedback(pr))
-    # A review made while CI runs is reported now, not after the wait.
-    said = [] if since is None else _said(client, pr, since)
-    if said or failures:
-        return Feedback(said + failures)
+    if failures:
+        return Feedback(failures)
     if ci.pending or state.mergeable is None:
         return Pending()
     # Counted from when the wait began, not from the loop's last feedback:
@@ -761,27 +866,25 @@ def _review_feedback(
     return found
 
 
-def _said(client: httpx.Client, pr: PullRequest, since: datetime) -> list[FeedbackItem]:
+def said(client: httpx.Client, pr: PullRequest, since: datetime) -> list[FeedbackItem]:
     """What people and Fledge's agents wrote on the pull request after `since`."""
-    found = sorted(
-        (
-            (at, user.login, body)
-            for at, user, body in _review_feedback(client, pr, since)
-            if user.type != "Bot" and not _FLEDGE_MARKER.search(body)
-        ),
-        key=lambda entry: entry[0],
-    )
     items: list[FeedbackItem] = []
-    for _, login, body in found:
+    for _, user, body in sorted(
+        _review_feedback(client, pr, since), key=lambda entry: entry[0]
+    ):
         agent, text = _written_by(body)
-        items.append(FeedbackItem(agent or login, text, pr.key, agent))
+        # The agent's mark is read before the account's type: when Fledge
+        # posts as a GitHub App its agents' comments come from a bot account.
+        if agent is not None:
+            items.append(FeedbackItem(agent, text, pr.key, agent))
+        elif user.type != "Bot" and not _FLEDGE_MARKER.search(body):
+            items.append(FeedbackItem(user.login, body, pr.key))
     return items
 
 
 def closed_verdict(
     client: httpx.Client,
     pr: PullRequest,
-    since: datetime,
     record_merge: Callable[[datetime], None],
     *,
     record_pull_request: Callable[[str, PullRequestState], None],
@@ -792,16 +895,12 @@ def closed_verdict(
     if state.merged_at is not None:
         record_merge(state.merged_at)
         return Passed()
-    if state.state == "closed":
-        return Passed()
-    items = _said(client, pr, since)
-    return Feedback(items) if items else Pending()
+    return Passed() if state.state == "closed" else Pending()
 
 
 def review_verdict(
     client: httpx.Client,
     pr: PullRequest,
-    since: datetime,
     record_merge: Callable[[datetime], None],
     *,
     record_pull_request: Callable[[str, PullRequestState], None],
@@ -814,7 +913,7 @@ def review_verdict(
         return Passed()
     if state.state == "closed":
         return Stopped()
-    items = _said(client, pr, since)
+    items: list[FeedbackItem] = []
     if state.mergeable is False:
         items.append(_conflict_feedback(pr))
     items += _ci(client, pr, state.head.sha).failures
@@ -909,22 +1008,20 @@ def each_push(pr: PullRequest, *, checks: Checks = "passing") -> Iterator[str]:
 
 @wait(poll_interval=CI_POLL_INTERVAL)
 def checks_green(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request's checks pass; feedback when one fails,
-    and for reviews and comments made meanwhile."""
+    """Passes when the pull request's checks pass; feedback when one fails."""
     # The one place a check reads the real clock: waits may, workflow bodies may not.
     with api.client(api.token()) as client:
-        return ci_verdict(client, pr, ctx.started_at, datetime.now(UTC), ctx.since)
+        return ci_verdict(client, pr, ctx.started_at, datetime.now(UTC))
 
 
 @wait
 def closed(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request is merged or closed; feedback for reviews
-    and comments. For an agent that reviews a pull request it does not own."""
+    """Passes when the pull request is merged or closed. For a session that
+    reviews a pull request it does not own."""
     with api.client(api.token()) as client:
         return closed_verdict(
             client,
             pr,
-            ctx.since,
             ctx.record_merge,
             record_pull_request=ctx.record_pull_request,
         )
@@ -932,12 +1029,12 @@ def closed(ctx: WaitContext, pr: PullRequest) -> Verdict:
 
 @wait
 def merged(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request is merged; feedback for reviews and failures."""
+    """Passes when the pull request is merged; feedback for failing checks and
+    conflicts. Reviews and comments reach a session connected to the pull request."""
     with api.client(api.token()) as client:
         return review_verdict(
             client,
             pr,
-            ctx.since,
             ctx.record_merge,
             record_pull_request=ctx.record_pull_request,
         )

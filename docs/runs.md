@@ -46,8 +46,8 @@ same session. If the run is waiting on CI or review, the guidance is handed to
 the workflow as feedback on its next poll.
 
 Once the pull request is open, review it on GitHub. Reviews, review comments
-and conversation comments all reach the agent as feedback while the run is
-waiting on the pull request, including when `GITHUB_TOKEN` is your own.
+and conversation comments all reach the agent whose session is connected to
+the pull request, including when `GITHUB_TOKEN` is your own.
 
 ## Cancel a run
 
