@@ -1,8 +1,8 @@
 """Moves runs through their workflows, deriving all state from the store and runner.
 
 Each tick replays a running run's workflow function against its journal and
-acts on the call it suspends on: a step is started in a container, a wait is
-polled here.
+acts on every call it suspends on, one per branch that is not finished: a step
+is started in a container, a wait is polled here.
 """
 
 import asyncio
@@ -70,6 +70,10 @@ class Orchestrator:
         self._load_workflow = load_workflow
         # Only paces polling, so losing it on restart just means an early poll.
         self._last_polled: dict[UUID, float] = {}
+        # Steps of running runs whose containers this process has stopped,
+        # which only saves stopping them again every tick. After a restart
+        # each finished step of a running run is stopped once more.
+        self._stopped: set[UUID] = set()
 
     async def run_forever(self) -> None:
         while True:
@@ -103,70 +107,89 @@ class Orchestrator:
 
     async def _reconcile(self, run: RunRow) -> None:
         journal = await self._store.list_journal(run.id)
-        latest = journal[-1] if journal else None
         if run.cancel_requested:
-            await self._cancel_running(run, latest)
+            await self._end_run(run, journal, "cancelled", None)
             return
-        if latest is None:
+        if not journal:
             await self._runner.create_workspace(run.id)
-        elif latest.kind == "step":
-            if latest.status == "running":
-                await self._check_running_step(latest)
-                return
-            await self._runner.stop_step(latest.id)
-        await self._continue(run, journal, latest)
+        for call in journal:
+            if call.kind != "step":
+                continue
+            if call.status == "running":
+                await self._check_running_step(call)
+            else:
+                await self._stop_step(call.id)
+        # A step failed just above still reads as running in `journal`. The
+        # replay then reports it as in flight and nothing is done about it;
+        # the next tick's replay raises its failure in the workflow.
+        await self._continue(run, journal)
 
-    async def _continue(
-        self, run: RunRow, journal: Sequence[CallRow], latest: CallRow | None
-    ) -> None:
+    async def _continue(self, run: RunRow, journal: Sequence[CallRow]) -> None:
         if run.started_at is None:
             raise RuntimeError(f"running run {run.id} has no start time")
         try:
             workflow = await self._load_workflow(run.snapshot_hash, run.workflow)
         except WorkflowLoadError as err:
-            await self._end_run(run, latest, "failed", str(err))
+            await self._end_run(run, journal, "failed", str(err))
             return
         outcome = engine.replay(
             workflow, core.Run(run.id, run.work), run.started_at, journal
         )
         match outcome:
             case engine.Succeeded():
-                await self._end_run(run, latest, "succeeded", None)
+                await self._end_run(run, journal, "succeeded", None)
             case engine.Failed(error):
-                await self._end_run(run, latest, "failed", error)
+                await self._end_run(run, journal, "failed", error)
             case engine.Cancelled():
-                await self._end_run(run, latest, "cancelled", None)
-            case engine.Suspended(call):
-                await self._advance(run, call, latest)
+                await self._end_run(run, journal, "cancelled", None)
+            case engine.Suspended(calls):
+                await self._advance(run, journal, calls)
 
     async def _advance(
-        self, run: RunRow, call: engine.PendingCall, latest: CallRow | None
+        self,
+        run: RunRow,
+        journal: Sequence[CallRow],
+        calls: Sequence[engine.PendingCall],
     ) -> None:
-        if call.entry is not None and call.entry.status == "cancelled":
-            await self._end_run(run, latest, "cancelled", None)
-        elif call.kind == "step":
-            await self._start_step(run, call)
-        else:
-            await self._wait(run, call)
+        entries = [call.entry for call in calls if call.entry is not None]
+        if any(entry.status == "cancelled" for entry in entries):
+            await self._end_run(run, journal, "cancelled", None)
+            return
+        # A running call that the replay no longer waits on belongs to a
+        # branch that `parallel` gave up on because another branch raised.
+        in_flight = {entry.id for entry in entries}
+        for row in journal:
+            if row.status == "running" and row.id not in in_flight:
+                await self._cancel_call(row)
+        for call in calls:
+            # A call that cannot be acted on (a poll that raises, say) must
+            # not hold up the run's other branches. It is retried next tick.
+            try:
+                if call.kind == "wait":
+                    await self._wait(run, call)
+                elif call.entry is None:
+                    await self._start_step(run, call)
+            except Exception:
+                logger.exception("acting on %s in run %s failed", call.name, run.id)
 
-    async def _cancel_running(self, run: RunRow, latest: CallRow | None) -> None:
-        if latest is not None and latest.status == "running":
-            if latest.kind == "step":
-                await self._runner.stop_step(latest.id)
-            # False means the step posted a result just before it was stopped,
-            # and the internal API has already put that on the timeline.
-            if await self._store.finish_call(latest.id, "cancelled"):
-                await self._store.append_event(
-                    run.id, "state", f"{_label(latest)} cancelled", latest.id
-                )
-            self._last_polled.pop(latest.id, None)
-        await self._end_run(run, latest, "cancelled", None)
+    async def _cancel_call(self, call: CallRow) -> None:
+        if call.kind == "step":
+            await self._stop_step(call.id)
+        # False means the call got a result just before it was cancelled, and
+        # whoever recorded that has already put it on the timeline.
+        if await self._store.finish_call(call.id, "cancelled"):
+            await self._store.append_event(
+                call.run_id, "state", f"{_label(call)} cancelled", call.id
+            )
+        self._last_polled.pop(call.id, None)
+
+    async def _stop_step(self, step_run_id: UUID) -> None:
+        if step_run_id in self._stopped:
+            return
+        await self._runner.stop_step(step_run_id)
+        self._stopped.add(step_run_id)
 
     async def _start_step(self, run: RunRow, call: engine.PendingCall) -> None:
-        if call.entry is not None:
-            raise RuntimeError(
-                f"call {call.position} of run {run.id} is already started"
-            )
         if await self._store.count_running_steps() >= self._config.max_concurrent_steps:
             return
         token = secrets.token_urlsafe(32)
@@ -178,6 +201,7 @@ class Orchestrator:
             function=call.function,
             args=call.args,
             token_hash=hash_token(token),
+            branch=call.branch,
         )
         env = {
             **self._secrets,
@@ -218,6 +242,7 @@ class Orchestrator:
                 call.name,
                 function=call.function,
                 args=call.args,
+                branch=call.branch,
             )
             await self._store.append_event(
                 run.id, "state", f"waiting on {call.name}", entry.id
@@ -258,7 +283,9 @@ class Orchestrator:
     async def _poll(
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
     ) -> JsonValue:
-        # Guidance from a person answers whatever the run is waiting on.
+        # Guidance from a person answers a wait of the run. With several waits
+        # in flight, guidance that more than one may claim goes to whichever
+        # is polled first.
         guidance = await self._store.claim_guidance(run.id, call.handles)
         if guidance:
             return checks.guidance_verdict([g.event for g in guidance])
@@ -285,7 +312,7 @@ class Orchestrator:
         if state is ContainerState.RUNNING:
             limit = timedelta(minutes=self._config.step_timeout_minutes)
             if datetime.now(UTC) - step_run.started_at > limit:
-                await self._runner.stop_step(step_run.id)
+                await self._stop_step(step_run.id)
                 minutes = self._config.step_timeout_minutes
                 await self._fail_step(
                     step_run, f"step timed out after {minutes} minutes"
@@ -319,15 +346,19 @@ class Orchestrator:
     async def _end_run(
         self,
         run: RunRow,
-        last: CallRow | None,
+        journal: Sequence[CallRow],
         status: TerminalRunStatus,
         error: str | None,
     ) -> None:
         # Cleanup comes before the status change so that a crash in between
         # leaves the run listed as running and the cleanup is repeated.
-        if last is not None and last.kind == "step":
-            await self._runner.stop_step(last.id)
+        for call in journal:
+            if call.status == "running":
+                await self._cancel_call(call)
+            elif call.kind == "step":
+                await self._stop_step(call.id)
         await self._runner.delete_workspace(run.id)
+        self._stopped.difference_update(call.id for call in journal)
         if not await self._store.finish_run(run.id, status, error):
             return
         message = f"run {status}" + (f": {error}" if error else "")
