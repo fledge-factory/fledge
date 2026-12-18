@@ -46,6 +46,6 @@ class Handle(Protocol):
         """Called from a workflow after each of the session's turns."""
         ...
 
-    def respond(self, message: str) -> None:
-        """Post the agent's reply to feedback that came from this handle."""
+    def respond(self, session: "Session", message: str) -> None:
+        """Post the session's reply to feedback that came from this handle."""
         ...

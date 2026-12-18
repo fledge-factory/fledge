@@ -19,6 +19,8 @@ class FeedbackItem:
     body: str
     handle: str | None = None
     """The key of the handle it came from, if a reply can be posted there."""
+    sender: str | None = None
+    """The name of the agent that wrote it, if one of Fledge's agents did."""
 
 
 # The `kind` fields let a verdict be told apart once it is stored as JSON.
