@@ -121,8 +121,8 @@ class _Ticket:
     def after_turn(self, session: Session) -> None:
         del session
 
-    def respond(self, message: str) -> None:
-        del message
+    def respond(self, session: Session, message: str) -> None:
+        del session, message
 
     def tools(self) -> Sequence[Tool]:
         return ()
@@ -667,6 +667,7 @@ async def test_guidance_during_a_wait_becomes_feedback(
                 "author": "a person overseeing this work",
                 "body": "add tests",
                 "handle": "web",
+                "sender": None,
             }
         ],
     }
@@ -705,6 +706,7 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
                 "author": "a person overseeing this work",
                 "body": "use tabs",
                 "handle": TICKET,
+                "sender": None,
             }
         ],
     }

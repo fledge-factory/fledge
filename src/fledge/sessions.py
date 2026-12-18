@@ -90,7 +90,7 @@ class Session:
             handle.after_turn(self)
         for handle in self.handles:
             if handle.key in answered:
-                handle.respond(output.message)
+                handle.respond(self, output.message)
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
@@ -111,6 +111,13 @@ class Session:
                 break
             if isinstance(verdict, Stopped):
                 raise RunStopped
+            # Other sessions see what this agent writes on a shared handle;
+            # this one must not be prompted with its own words.
+            items = [item for item in verdict.items if item.sender != self.agent.name]
+            if not items:
+                since = engine.clock()
+                continue
+            verdict = Feedback(items)
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")
             rounds += 1

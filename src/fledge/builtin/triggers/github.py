@@ -10,7 +10,6 @@ from fledge.builtin.github import api
 from fledge.builtin.github.pulls import (
     PULL_REQUEST_KIND,
     Checks,
-    pull_request_number,
 )
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Source, TriggerCheckError
@@ -376,9 +375,12 @@ class GitHubPullRequestsTrigger:
                 after = page.page_info.end_cursor
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
-        number = pull_request_number(item_external_id)
-        with self._client() as client:
-            return _human_comments(client, self._repo, number, since)
+        # The checks on a pull request report its conversation to each agent
+        # waiting on it. Guidance goes to one agent only, so reporting the
+        # conversation here as well would deliver a comment twice to one
+        # agent and not at all to another.
+        del item_external_id, since
+        return []
 
 
 @dataclass(frozen=True)

@@ -92,8 +92,8 @@ class PullRequest:
     def after_turn(self, session: Session) -> None:
         push(session.agent, self)
 
-    def respond(self, message: str) -> None:
-        comment(self, message)
+    def respond(self, session: Session, message: str) -> None:
+        comment(self, message, agent=session.agent.name)
 
     def tools(self) -> Sequence[Tool]:
         return [
@@ -447,15 +447,43 @@ def _comment_marker(key: str | None) -> str:
 _FLEDGE_MARKER = re.compile(r"<!-- fledge(?::[\w.-]+)? -->")
 
 
+# An agent's comments name the agent, so that other agents on the pull request
+# receive them and the agent itself does not.
+_AGENT_MARKER = re.compile(r"\n*<!-- fledge-agent:([\w.-]+) -->")
+
+
+def _written_by(body: str) -> tuple[str | None, str]:
+    """The agent that wrote a comment, if one did, and the comment without its mark."""
+    found = _AGENT_MARKER.search(body)
+    if found is None:
+        return None, body
+    return found.group(1), _AGENT_MARKER.sub("", body)
+
+
 def post_comment(
-    client: httpx.Client, pr: PullRequest, body: str, key: str | None
+    client: httpx.Client,
+    pr: PullRequest,
+    body: str,
+    key: str | None,
+    agent: str | None = None,
 ) -> None:
     owner, name = _github_repo(pr.repo.url)
     issues = f"/repos/{owner}/{name}/issues"
     if key is not None and not _COMMENT_KEY.fullmatch(key):
         raise ValueError(f"key must be letters, digits, '.', '_' or '-', got {key!r}")
-    marker = _comment_marker(key)
-    marked = f"{body}\n\n{marker}"
+    if agent is not None and not _COMMENT_KEY.fullmatch(agent):
+        raise ValueError(
+            f"an agent that comments must be named with letters, digits, '.', "
+            f"'_' or '-', got {agent!r}"
+        )
+    if key is None and agent is not None:
+        marker = f"<!-- fledge-agent:{agent} -->"
+        marked = f"{body}\n\n{marker}"
+    else:
+        marker = _comment_marker(key)
+        marked = f"{body}\n\n{marker}"
+        if agent is not None:
+            marked += f"\n<!-- fledge-agent:{agent} -->"
     if key is None:
         response = client.post(f"{issues}/{pr.number}/comments", json={"body": marked})
         response.raise_for_status()
@@ -481,15 +509,21 @@ def post_comment(
 
 @step
 def comment(
-    ctx: StepContext, pr: PullRequest, body: str, key: str | None = None
+    ctx: StepContext,
+    pr: PullRequest,
+    body: str,
+    key: str | None = None,
+    agent: str | None = None,
 ) -> None:
     """Comment on the pull request.
 
     With a `key`, later calls with the same key edit that comment instead of
-    posting another, across runs as well as within one.
+    posting another, across runs as well as within one. With `agent`, the
+    name of the agent whose words these are, other agents receive the comment
+    as feedback and that agent does not.
     """
     with api.client(api.token()) as client:
-        post_comment(client, pr, body, key)
+        post_comment(client, pr, body, key, agent)
     ctx.log(f"commented on {pr.url}")
 
 
@@ -674,9 +708,16 @@ def _conflict_feedback(pr: PullRequest) -> FeedbackItem:
 
 
 def ci_verdict(
-    client: httpx.Client, pr: PullRequest, started_at: datetime, now: datetime
+    client: httpx.Client,
+    pr: PullRequest,
+    started_at: datetime,
+    now: datetime,
+    since: datetime | None = None,
 ) -> Verdict:
-    """What `checks_green` reports, with the clock passed in."""
+    """What `checks_green` reports, with the clock passed in.
+
+    With `since`, reviews and comments made after it are feedback too.
+    """
     state = _pull_request(client, pr)
     if state.merged_at is not None:
         return Passed()
@@ -686,8 +727,10 @@ def ci_verdict(
     failures = list(ci.failures)
     if state.mergeable is False:
         failures.insert(0, _conflict_feedback(pr))
-    if failures:
-        return Feedback(failures)
+    # A review made while CI runs is reported now, not after the wait.
+    said = [] if since is None else _said(client, pr, since)
+    if said or failures:
+        return Feedback(said + failures)
     if ci.pending or state.mergeable is None:
         return Pending()
     # Counted from when the wait began, not from the loop's last feedback:
@@ -741,6 +784,43 @@ def _review_feedback(
     return found
 
 
+def _said(client: httpx.Client, pr: PullRequest, since: datetime) -> list[FeedbackItem]:
+    """What people and Fledge's agents wrote on the pull request after `since`."""
+    found = sorted(
+        (
+            (at, user.login, body)
+            for at, user, body in _review_feedback(client, pr, since)
+            if user.type != "Bot" and not _FLEDGE_MARKER.search(body)
+        ),
+        key=lambda entry: entry[0],
+    )
+    items: list[FeedbackItem] = []
+    for _, login, body in found:
+        agent, text = _written_by(body)
+        items.append(FeedbackItem(agent or login, text, pr.key, agent))
+    return items
+
+
+def closed_verdict(
+    client: httpx.Client,
+    pr: PullRequest,
+    since: datetime,
+    record_merge: Callable[[datetime], None],
+    *,
+    record_pull_request: Callable[[str, PullRequestState], None],
+) -> Verdict:
+    """What `closed` reports. Calls `record_merge` with when it merged."""
+    state = _pull_request(client, pr)
+    record_pull_request(pr.url, state.summary)
+    if state.merged_at is not None:
+        record_merge(state.merged_at)
+        return Passed()
+    if state.state == "closed":
+        return Passed()
+    items = _said(client, pr, since)
+    return Feedback(items) if items else Pending()
+
+
 def review_verdict(
     client: httpx.Client,
     pr: PullRequest,
@@ -757,15 +837,7 @@ def review_verdict(
         return Passed()
     if state.state == "closed":
         return Stopped()
-    human = sorted(
-        (
-            (at, user.login, body)
-            for at, user, body in _review_feedback(client, pr, since)
-            if user.type != "Bot" and not _FLEDGE_MARKER.search(body)
-        ),
-        key=lambda found: found[0],
-    )
-    items = [FeedbackItem(login, body, pr.key) for _, login, body in human]
+    items = _said(client, pr, since)
     if state.mergeable is False:
         items.append(_conflict_feedback(pr))
     items += _ci(client, pr, state.head.sha).failures
@@ -860,10 +932,25 @@ def each_push(pr: PullRequest, *, checks: Checks = "passing") -> Iterator[str]:
 
 @wait(poll_interval=CI_POLL_INTERVAL)
 def checks_green(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request's checks pass; feedback when one fails."""
+    """Passes when the pull request's checks pass; feedback when one fails,
+    and for reviews and comments made meanwhile."""
     # The one place a check reads the real clock: waits may, workflow bodies may not.
     with api.client(api.token()) as client:
-        return ci_verdict(client, pr, ctx.started_at, datetime.now(UTC))
+        return ci_verdict(client, pr, ctx.started_at, datetime.now(UTC), ctx.since)
+
+
+@wait
+def closed(ctx: WaitContext, pr: PullRequest) -> Verdict:
+    """Passes when the pull request is merged or closed; feedback for reviews
+    and comments. For an agent that reviews a pull request it does not own."""
+    with api.client(api.token()) as client:
+        return closed_verdict(
+            client,
+            pr,
+            ctx.since,
+            ctx.record_merge,
+            record_pull_request=ctx.record_pull_request,
+        )
 
 
 @wait

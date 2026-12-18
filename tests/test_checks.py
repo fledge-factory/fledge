@@ -278,7 +278,9 @@ def test_a_check_is_a_container_call_with_its_arguments(tmp_path: Path) -> None:
 def feedback_from(body: str) -> JsonValue:
     return {
         "kind": "feedback",
-        "items": [{"author": "file_exists", "body": body, "handle": None}],
+        "items": [
+            {"author": "file_exists", "body": body, "handle": None, "sender": None}
+        ],
     }
 
 
@@ -334,7 +336,9 @@ def test_a_wait_polls_none_while_pending_and_json_once_settled(
     verdict.write_text("feedback")
     assert call.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": START.isoformat(), "handle": None}],
+        "items": [
+            {"author": "12", "body": START.isoformat(), "handle": None, "sender": None}
+        ],
     }
 
 
@@ -363,7 +367,14 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     first_result = first.poll(START, ignore_merge, ignore_pull_request)
     assert first_result == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": finished_at(0).isoformat(), "handle": None}],
+        "items": [
+            {
+                "author": "12",
+                "body": finished_at(0).isoformat(),
+                "handle": None,
+                "sender": None,
+            }
+        ],
     }
     journal.append(entry(run, first, first_result))
 
@@ -377,7 +388,14 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     assert second.poll is not None
     assert second.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": finished_at(1).isoformat(), "handle": None}],
+        "items": [
+            {
+                "author": "12",
+                "body": finished_at(1).isoformat(),
+                "handle": None,
+                "sender": None,
+            }
+        ],
     }
 
 
