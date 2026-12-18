@@ -104,22 +104,24 @@ class Agent:
         """
         text = render_feedback(prompt) if isinstance(prompt, Feedback) else prompt
         schema = None if returns is None else TypeAdapter(returns).json_schema()
-        output = self.turn(text, repo, schema, ())
+        output = self.turn(text, repo, schema, (), session=self.name)
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
 
-    def turn(
+    def turn(  # noqa: PLR0913 - one argument per thing a turn is given
         self,
         prompt: str,
         repo: Repo,
         schema: dict[str, JsonValue] | None,
         handles: Sequence[str],
+        *,
+        session: str,
         tools: Sequence[Tool] = (),
     ) -> TurnOutput:
-        """Run the agent in `repo` until it yields, as a session connected to
-        `handles` does, with their `tools`. `schema` is the JSON Schema of its
-        final answer, if any."""
+        """Run the agent in `repo` until it yields, as the session named
+        `session` and connected to `handles` does, with their `tools`.
+        `schema` is the JSON Schema of its final answer, if any."""
         return run_turn.call_as(
             self.name,
             self.sandbox,
@@ -128,12 +130,17 @@ class Agent:
             repo,
             schema,
             handles=list(handles),
+            session=session,
             tools=list(tools),
         )
 
-    def session(self, repo: Repo) -> Session:
-        """The agent at work in `repo`, to connect to the places it answers on."""
-        return Session(self, repo)
+    def session(self, repo: Repo, *, name: str | None = None) -> Session:
+        """The agent at work in `repo`, to connect to the places it answers on.
+
+        `name` defaults to the agent's name. A second session of the same
+        agent in a run needs its own, or the two share one conversation.
+        """
+        return Session(self, repo, name or self.name, engine.clock())
 
     def approves(self, prompt: str, repo: Repo) -> Check:
         """A check that passes when the agent approves, with its comments as feedback."""
@@ -174,21 +181,23 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     schema: dict[str, JsonValue] | None,
     *,
     handles: list[str],
+    session: str,
     tools: list[Tool],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
     `schema` is the JSON Schema its final answer must satisfy, if any.
-    `handles` are the keys of the handles the agent's session is connected to,
-    and `tools` what those handles let the agent do. The control plane runs a
-    tool only if it is among the `tools` recorded for this step.
+    `session` names the conversation the turn continues, `handles` are the
+    keys of the handles that session is connected to, and `tools` what those
+    handles let the agent do. The control plane runs a tool only if it is
+    among the `tools` recorded for this step.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
     if not isinstance(harness, Harness):
         raise TypeError(f"{agent.harness_type} is not a harness")
     # Outside every repository, so an agent's session never ends up in a commit.
-    home = ctx.workspace / "agents" / agent.name
+    home = ctx.workspace / "agents" / session
     state_dir = home / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     session_file = home / "session"

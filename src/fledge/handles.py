@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from datetime import datetime
 
+    from fledge.checks import FeedbackItem
     from fledge.sessions import Session
     from fledge.tools import Tool
 
@@ -43,6 +45,13 @@ class Handle(Protocol):
     @property
     def key(self) -> str:
         """Stable for the resource, and equal to `Event.handle` of its events."""
+        ...
+
+    def events(self, session: "Session", since: "datetime") -> "Sequence[FeedbackItem]":
+        """What was said on the handle after `since`, for the session to act on.
+
+        Called by the control plane while the session waits, so it may do I/O.
+        """
         ...
 
     def after_turn(self, session: "Session") -> None:

@@ -3,6 +3,7 @@
 import json
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -17,6 +18,7 @@ from fledge.control.store import CallRow, Store, WorkflowRef, hash_token
 from fledge.control.web.app import create_app
 from fledge.core import Repo, WorkItem
 from fledge.harnesses import Turn, TurnResult
+from fledge.sessions import Session
 from fledge.tools import Tool
 from fledge.triggers import Source
 from fledge.workflows import snapshot_hash
@@ -38,7 +40,13 @@ class UnusedHarness:
         raise NotImplementedError
 
 
-SESSION = Agent("fixer", UnusedHarness()).session(PULL.repo)
+# Named differently from its agent: the comment is marked with the session's name.
+SESSION = Session(
+    Agent("fixer", UnusedHarness()),
+    PULL.repo,
+    "second-fixer",
+    datetime(2026, 11, 1, 12, 0, tzinfo=UTC),
+)
 SNAPSHOT_FILES = {
     "flow.py": """\
 from fledge import Run, workflow
@@ -156,7 +164,7 @@ async def test_a_call_runs_the_tool_on_the_pull_request_it_is_bound_to(
         (
             GITHUB_CREDENTIAL,
             "/repos/acme/api/issues/5/comments",
-            {"body": "Pushed a fix.\n\n<!-- fledge-agent:fixer -->"},
+            {"body": "Pushed a fix.\n\n<!-- fledge-agent:second-fixer -->"},
         )
     ]
     assert await tool_events(store, step) == [

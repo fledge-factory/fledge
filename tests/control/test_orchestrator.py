@@ -10,6 +10,7 @@ from pydantic import JsonValue
 from fledge import core, engine
 from fledge.agents import Agent
 from fledge.checks import (
+    FeedbackItem,
     Passed,
     Pending,
     Stopped,
@@ -117,6 +118,10 @@ class _Harness:
 @dataclass(frozen=True)
 class _Ticket:
     key: str = TICKET
+
+    def events(self, session: Session, since: datetime) -> list[FeedbackItem]:
+        del session, since
+        return []
 
     def after_turn(self, session: Session) -> None:
         del session
