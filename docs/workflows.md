@@ -71,7 +71,7 @@ workflow its own name.
 
 `agent.session(repo)` is the agent at work in one repository. Connect it to a
 pull request and the agent is given the reviews and comments made there, and
-its reply is posted there:
+a tool to comment on it with:
 
 ```python
 session = implementer.session(repo)
@@ -234,9 +234,7 @@ to merged:
 
 ```python
 @workflow(
-    trigger=GitHubPullRequests(
-        repo="owner/name", label="dependencies", checks="any"
-    )
+    trigger=GitHubPullRequests(repo="owner/name", label="dependencies", checks="any")
 )
 def upgrades(run: Run) -> None:
     pr = checkout_pull_request(run.work)

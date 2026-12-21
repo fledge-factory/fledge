@@ -30,8 +30,8 @@ if TYPE_CHECKING:
 class Session:
     """What `Agent.session` makes.
 
-    What is said on a connected handle goes to this agent, and its reply is
-    posted back there.
+    What is said on a connected handle goes to this agent, which answers
+    there with the handle's tools.
     """
 
     agent: "Agent"
@@ -57,30 +57,30 @@ class Session:
     ) -> str | T:
         """Run the agent until it yields, then let each connected handle act.
 
+        The agent is given the tools of the connected handles, and what it
+        says on a handle it says with them: its final message is returned to
+        the workflow and posted nowhere.
+
         Returns what `Agent.prompt` returns.
         """
-        if isinstance(prompt, Feedback):
-            text = render_feedback(prompt)
-            answered = {item.handle for item in prompt.items}
-        else:
-            text = prompt
-            answered = set()
+        text = render_feedback(prompt) if isinstance(prompt, Feedback) else prompt
         schema = None if returns is None else TypeAdapter(returns).json_schema()
+        tools = [tool for handle in self.handles for tool in handle.tools(self)]
+        names = [tool.name for tool in tools]
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"the handles of this session give two tools the same name: {names}"
+            )
         output = self.agent.turn(
             text,
             self.repo,
             schema,
             [handle.key for handle in self.handles],
             session=self.name,
+            tools=tools,
         )
-        answered.update(output.delivered)
-        # Every handle acts before any reply is posted, so a reply that says
-        # the work is pushed is true by the time a person reads it.
         for handle in self.handles:
             handle.after_turn(self)
-        for handle in self.handles:
-            if handle.key in answered:
-                handle.respond(self, output.message)
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)

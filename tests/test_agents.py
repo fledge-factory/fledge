@@ -25,6 +25,7 @@ from fledge.engine import (
 )
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
+from fledge.tools import Tool
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 WORK = WorkItem(
@@ -89,7 +90,10 @@ def agent_json(
     return {
         "name": name,
         "harness_type": "test_agents:FakeHarness",
-        "harness": {"structured": structured, "fails_on_turn": fails_on_turn},
+        "harness": {
+            "structured": structured,
+            "fails_on_turn": fails_on_turn,
+        },
     }
 
 
@@ -107,13 +111,10 @@ reviewer = Agent("reviewer", FakeHarness())
 
 
 def turn_output(
-    message: str, structured: JsonValue = None, delivered: Sequence[str] = ()
-) -> JsonValue:
-    return {
-        "message": message,
-        "structured": structured,
-        "delivered": list(delivered),
-    }
+    message: str,
+    structured: JsonValue = None,
+) -> dict[str, JsonValue]:
+    return {"message": message, "structured": structured}
 
 
 def comment(body: str, handle: str = "web") -> Event:
@@ -182,6 +183,7 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "schema": None,
         "handles": [],
         "session": "implementer",
+        "tools": [],
     }
 
 
@@ -319,6 +321,7 @@ def turn_args(
         "schema": schema,
         "handles": [],
         "session": "dev",
+        "tools": [],
     }
 
 
@@ -362,7 +365,7 @@ def test_run_turn_delivers_guidance_as_more_turns_in_the_session(
 
     result = run_turn.execute(ctx, args)
 
-    assert result == turn_output("done 3", delivered=["web", issue, "web"])
+    assert result == turn_output("done 3")
     assert ctx.claims == [[issue]] * 3
     assert [t.session_id for t in TURNS] == [None, "session-1", "session-2"]
     assert "Message 1:\nuse tabs\n\nMessage 2:\nadd a test" in TURNS[1].prompt
@@ -408,3 +411,22 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
         run_turn.execute(ctx, args)
 
     assert ctx.usages == [("dev", usage_of(1))]
+
+
+def tool_json(name: str, handle: str) -> JsonValue:
+    tool = Tool(name, f"The {name} tool.", {"type": "object"}, handle, "x:y", {})
+    return TypeAdapter(Tool).dump_python(tool, mode="json")
+
+
+def test_run_turn_gives_the_harness_the_tools_in_every_turn(
+    ctx: FakeContext,
+) -> None:
+    ctx.pending_guidance = [[comment("add tests")]]
+    args = turn_args(ctx.workspace, "start") | {
+        "tools": [tool_json("comment", "github.pull_request:5")],
+    }
+
+    output = run_turn.execute(ctx, args)
+
+    assert [[tool.name for tool in turn.tools] for turn in TURNS] == [["comment"]] * 2
+    assert output == turn_output("done 2")

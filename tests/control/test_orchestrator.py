@@ -1,4 +1,4 @@
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,6 +29,7 @@ from fledge.engine import StepFailed, parallel, ref, step, workflow
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult
 from fledge.sessions import Session
+from fledge.tools import Tool
 from fledge.triggers import Source, Trigger
 from fledge.wire import API_URL_ENV, READY_PORTS_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
@@ -125,8 +126,9 @@ class _Ticket:
     def after_turn(self, session: Session) -> None:
         del session
 
-    def respond(self, session: Session, message: str) -> None:
-        del session, message
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        return ()
 
 
 @workflow(trigger=_NoTrigger())

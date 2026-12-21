@@ -29,7 +29,7 @@ RunStatus = Literal["pending", "running", "succeeded", "failed", "cancelled"]
 TerminalRunStatus = Literal["succeeded", "failed", "cancelled"]
 CallStatus = Literal["running", "succeeded", "failed", "cancelled"]
 TerminalCallStatus = Literal["succeeded", "failed", "cancelled"]
-EventKind = Literal["log", "agent", "state"]
+EventKind = Literal["log", "agent", "state", "tool"]
 
 
 @dataclass(frozen=True)

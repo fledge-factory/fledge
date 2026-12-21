@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, JsonValue
 
+from fledge import toolserver
 from fledge.harnesses import Turn, TurnResult, Usage, run_cli
 
 logger = logging.getLogger(__name__)
@@ -231,6 +232,31 @@ def _turn_result(
     )
 
 
+def _tool_argv(turn: Turn) -> list[str]:
+    """The option that adds the tool server to the MCP servers Claude Code loads."""
+    server = toolserver.server_argv(turn)
+    mcp = {
+        "mcpServers": {
+            toolserver.SERVER_NAME: {
+                "type": "stdio",
+                "command": server[0],
+                "args": server[1:],
+            }
+        }
+    }
+    # Claude Code loads an MCP server's tools after the turn starts and does
+    # not list them to the agent, which then reaches for the shell instead.
+    listed = "\n".join(
+        f"- mcp__{toolserver.SERVER_NAME}__{tool.name}: {tool.description}"
+        for tool in turn.tools
+    )
+    told = (
+        "You have these tools for this turn. Use them instead of doing the "
+        f"same thing another way:\n{listed}"
+    )
+    return ["--mcp-config", json.dumps(mcp), "--append-system-prompt", told]
+
+
 @dataclass(frozen=True)
 class ClaudeCode:
     model: str | None = None
@@ -251,6 +277,8 @@ class ClaudeCode:
             argv += ["--json-schema", json.dumps(turn.output_schema)]
         if turn.session_id is not None:
             argv += ["--resume", turn.session_id]
+        if turn.tools:
+            argv += _tool_argv(turn)
         result: _ResultEvent | None = None
         model: str | None = None
 

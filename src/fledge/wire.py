@@ -8,6 +8,7 @@ Routes, all under the bearer token in STEP_TOKEN_ENV:
     POST /internal/step-runs/{id}/usage            body UsageIn
     POST /internal/step-runs/{id}/merged           body MergedIn
     POST /internal/step-runs/{id}/pull-requests    body PullRequestIn
+    POST /internal/step-runs/{id}/tools/call       body ToolCallIn, returns ToolCallOut
 """
 
 from decimal import Decimal
@@ -82,3 +83,14 @@ class MergedIn(BaseModel):
 class PullRequestIn(BaseModel):
     url: str
     state: PullRequestState
+
+
+class ToolCallIn(BaseModel):
+    name: str
+    arguments: dict[str, JsonValue]
+
+
+class ToolCallOut(BaseModel):
+    text: str
+    """What the tool returned, or why it failed."""
+    is_error: bool = False

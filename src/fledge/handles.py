@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
     from fledge.checks import FeedbackItem
     from fledge.sessions import Session
+    from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,6 @@ class Handle(Protocol):
         """Called from a workflow after each of the session's turns."""
         ...
 
-    def respond(self, session: "Session", message: str) -> None:
-        """Post the session's reply to feedback that came from this handle."""
+    def tools(self, session: "Session") -> "Sequence[Tool]":
+        """What the session's agent can do on this handle during a turn."""
         ...

@@ -4,10 +4,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from fledge import engine
 from fledge.agents import Agent
+from fledge.builtin.github.pulls import PullRequest
 from fledge.builtin.triggers import GitHubIssues
 from fledge.checks import FeedbackItem, Pending, Verdict, WaitContext, wait
 from fledge.control.store import CallRow
@@ -25,6 +26,7 @@ from fledge.engine import (
 )
 from fledge.harnesses import Turn, TurnResult
 from fledge.sessions import Session
+from fledge.tools import Tool, ToolResult, bind
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 WORK = WorkItem(
@@ -57,11 +59,30 @@ def acted(ctx: StepContext, handle: str, action: str) -> None:
     del ctx, handle, action
 
 
+def note(where: str, text: str) -> ToolResult:
+    return ToolResult(f"noted {text!r} on {where}")
+
+
 @dataclass(frozen=True)
 class FakeHandle:
     key: str
-
     said: tuple[FeedbackItem, ...] = ()
+    tool: str | None = None
+    """The name of the one tool the handle gives, if it gives any."""
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        if self.tool is None:
+            return []
+        return [
+            bind(
+                note,
+                handle=self.key,
+                name=self.tool,
+                description="Leave a note.",
+                where=self.key,
+            )
+        ]
 
     def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
         del session, since
@@ -69,9 +90,6 @@ class FakeHandle:
 
     def after_turn(self, session: Session) -> None:
         acted(self.key, f"after a turn of {session.agent.name}")
-
-    def respond(self, session: Session, message: str) -> None:
-        acted(self.key, f"reply from {session.agent.name}: {message}")
 
 
 @wait
@@ -89,8 +107,8 @@ def feedback(
     }
 
 
-def turn(message: str, delivered: Sequence[str] = ()) -> JsonValue:
-    return {"message": message, "structured": None, "delivered": list(delivered)}
+def turn(message: str, structured: JsonValue = None) -> JsonValue:
+    return {"message": message, "structured": structured}
 
 
 def finished_at(position: int) -> datetime:
@@ -154,7 +172,6 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
             turn("renamed"),
             None,
             None,
-            None,
             feedback("tests fail"),
             turn("fixed"),
             None,
@@ -169,7 +186,6 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", PULL, "reply from fixer: renamed"),
         ("approved",),
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
@@ -188,7 +204,7 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
     ] * 2
 
 
-def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
+def test_the_final_message_goes_to_the_workflow_and_is_posted_nowhere() -> None:
     answers: list[str] = []
 
     @workflow(trigger=TRIGGER)
@@ -198,7 +214,7 @@ def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
         session.connect(FakeHandle(ISSUE), FakeHandle(PULL))
         answers.append(session.prompt("fix the bug"))
 
-    outcome, calls = drive(flow, [turn("used tabs", [ISSUE, "web"]), None, None, None])
+    outcome, calls = drive(flow, [turn("used tabs"), None, None])
 
     assert outcome == Succeeded()
     assert answers[-1] == "used tabs"
@@ -206,7 +222,6 @@ def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", ISSUE, "reply from fixer: used tabs"),
     ]
 
 
@@ -290,7 +305,6 @@ def test_handles_are_asked_before_a_check_that_takes_a_step() -> None:
             feedback("stop and rename it", PULL),
             turn("renamed"),
             None,
-            None,
             PASSED,
             approval,
         ],
@@ -302,7 +316,6 @@ def test_handles_are_asked_before_a_check_that_takes_a_step() -> None:
     assert [call.name for call in calls] == [
         "events",
         "fixer",
-        "acted",
         "acted",
         "events",
         "reviewer",
@@ -376,6 +389,67 @@ def test_a_later_run_asks_for_feedback_since_the_earlier_one_returned() -> None:
         START.isoformat(),
         finished_at(0).isoformat(),
     ]
+
+
+def test_a_turn_is_given_the_tools_of_the_sessions_handles() -> None:
+    pull = PullRequest(REPO, 5, "https://github.com/acme/api/pull/5")
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        fixer.session(REPO).prompt("no handles")
+        session = fixer.session(REPO)
+        session.connect(pull)
+        session.prompt("one pull request")
+
+    _, calls = drive(flow, [turn("ok"), turn("ok")])
+
+    alone, connected = calls
+    assert alone.args["tools"] == []
+    [tool] = TypeAdapter(list[Tool]).validate_python(connected.args["tools"])
+    assert (tool.name, tool.handle) == ("comment", PULL)
+    assert tool.input_schema["required"] == ["body"]
+    assert tool.bound == {
+        "pr": TypeAdapter(PullRequest).dump_python(pull, mode="json"),
+        "agent": "fixer",
+    }
+
+
+def test_a_session_refuses_two_tools_of_the_same_name() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.connect(FakeHandle(ISSUE, tool="note"), FakeHandle(PULL, tool="note"))
+        session.prompt("fix the bug")
+
+    outcome, _ = drive(flow, [])
+
+    assert isinstance(outcome, Failed)
+    assert "two tools the same name" in outcome.error
+
+
+@dataclass(frozen=True)
+class Plan:
+    steps: list[str]
+
+
+def test_prompt_returns_a_typed_result() -> None:
+    plans: list[Plan] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.connect(FakeHandle(ISSUE))
+        plans.append(session.prompt("plan it", returns=Plan))
+
+    result = turn("{}", {"steps": ["a"]})
+    outcome, calls = drive(flow, [result, None])
+
+    assert outcome == Succeeded()
+    assert plans[-1] == Plan(["a"])
+    assert summary(calls) == [("fixer",), ("acted", ISSUE, "after a turn of fixer")]
 
 
 def test_two_sessions_work_on_one_handle_at_the_same_time() -> None:

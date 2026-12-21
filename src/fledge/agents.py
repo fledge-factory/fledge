@@ -1,7 +1,7 @@
 """Agents: a harness with a sandbox and a session that lasts the run."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import overload
 
@@ -22,6 +22,7 @@ from fledge.git import prepare_agent_git
 from fledge.handles import Event
 from fledge.harnesses import Harness, Turn
 from fledge.sessions import Session
+from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -36,8 +37,6 @@ class Review:
 class TurnOutput:
     message: str
     structured: JsonValue
-    delivered: list[str] = field(default_factory=list)
-    """The handle keys of the guidance the agent was given during the turn."""
 
 
 @dataclass(frozen=True)
@@ -106,7 +105,7 @@ class Agent:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
 
-    def turn(
+    def turn(  # noqa: PLR0913 - one argument per thing a turn is given
         self,
         prompt: str,
         repo: Repo,
@@ -114,10 +113,11 @@ class Agent:
         handles: Sequence[str],
         *,
         session: str,
+        tools: Sequence[Tool] = (),
     ) -> TurnOutput:
         """Run the agent in `repo` until it yields, as the session named
-        `session` and connected to `handles` does. `schema` is the JSON Schema
-        of its final answer, if any."""
+        `session` and connected to `handles` does, with their `tools`.
+        `schema` is the JSON Schema of its final answer, if any."""
         return run_turn.call_as(
             self.name,
             self.sandbox,
@@ -127,6 +127,7 @@ class Agent:
             schema,
             handles=list(handles),
             session=session,
+            tools=list(tools),
         )
 
     def session(self, repo: Repo, *, name: str | None = None) -> Session:
@@ -177,12 +178,15 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     *,
     handles: list[str],
     session: str,
+    tools: list[Tool],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
     `schema` is the JSON Schema its final answer must satisfy, if any.
-    `session` names the conversation the turn continues, and `handles` are
-    the keys of the handles that session is connected to.
+    `session` names the conversation the turn continues, `handles` are the
+    keys of the handles that session is connected to, and `tools` what those
+    handles let the agent do. The control plane runs a tool only if it is
+    among the `tools` recorded for this step.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
@@ -195,10 +199,10 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     session_file = home / "session"
     session_id = session_file.read_text() if session_file.exists() else None
     prepare_agent_git()
-    delivered: list[str] = []
     while True:
         turn = harness.run_turn(
-            Turn(prompt, repo.path, state_dir, session_id, schema), ctx.agent_event
+            Turn(prompt, repo.path, state_dir, session_id, schema, tools),
+            ctx.agent_event,
         )
         session_id = turn.session_id
         session_file.write_text(session_id)
@@ -210,8 +214,7 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         if not guidance:
             break
         ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
-        delivered += [event.handle for event in guidance]
         prompt = _guidance_prompt(guidance)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
-    return TurnOutput(turn.final_message, turn.structured, delivered)
+    return TurnOutput(turn.final_message, turn.structured)

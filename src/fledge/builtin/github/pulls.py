@@ -33,6 +33,7 @@ from fledge.engine import RunStopped, step
 from fledge.git import clone, git
 from fledge.handles import work_item_key
 from fledge.sessions import Session
+from fledge.tools import Tool, ToolResult, bind
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +103,23 @@ class PullRequest:
     def after_turn(self, session: Session) -> None:
         """Nothing: reading and answering a pull request does not push to it."""
 
-    def respond(self, session: Session, message: str) -> None:
-        comment(self, message, agent=session.name)
+    def tools(self, session: Session) -> Sequence[Tool]:
+        return [
+            bind(
+                comment_tool,
+                handle=self.key,
+                name="comment",
+                description=(
+                    f"Post a comment in the conversation of pull request "
+                    f"#{self.number} ({self.url}). Use it to answer reviews "
+                    "and comments made there, and to tell the people following "
+                    "the pull request something. Nothing else you write is "
+                    "posted."
+                ),
+                pr=self,
+                agent=session.name,
+            )
+        ]
 
 
 @dataclass(frozen=True)
@@ -131,8 +147,9 @@ class Branch:
         if push_commits(self.repo) == "needs_agent":
             _push(session.agent, self.repo, session.name)
 
-    def respond(self, session: Session, message: str) -> None:
-        """Nothing: no one speaks on a branch."""
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        return []
 
 
 class _Head(BaseModel):
@@ -592,6 +609,16 @@ def comment(
     with api.client(api.token()) as client:
         post_comment(client, pr, body, key, agent)
     ctx.log(f"commented on {pr.url}")
+
+
+def comment_tool(pr: PullRequest, agent: str, body: str) -> ToolResult:
+    """The pull request's `comment` tool. It runs in the control plane.
+
+    `agent` is the name of the session that was given the tool.
+    """
+    with api.client(api.token()) as client:
+        post_comment(client, pr, body, None, agent)
+    return ToolResult(f"commented on {pr.url}")
 
 
 def merge_pull_request(

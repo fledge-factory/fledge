@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 
 from fledge import engine
 from fledge.agents import Agent
@@ -35,6 +35,7 @@ from fledge.core import PullRequestState, Repo, Run, WorkItem
 from fledge.engine import PendingCall, workflow
 from fledge.handles import Event
 from fledge.harnesses import Harness, Turn, TurnResult, Usage
+from fledge.tools import Tool
 
 CREDENTIAL = "ghp_test_credential"
 REPO = "/repos/acme/api"
@@ -1450,7 +1451,7 @@ def test_open_pull_request_and_push_prompt_the_agent_then_verify(
 
 
 @pytest.mark.usefixtures("token")
-def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
+def test_a_session_connected_to_a_pull_request_hears_it_and_pushes_to_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     github = FakeGitHub(
@@ -1486,7 +1487,6 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
         review,
         {"message": "Renamed it.", "structured": None},
         "pushed",
-        None,
         {"kind": "passed"},
     ]
     journal: list[CallRow] = []
@@ -1504,7 +1504,6 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
         ("wait", "merged"),
         ("step", "implementer"),
         ("step", "push_commits"),
-        ("step", "comment"),
         ("wait", "merged"),
     ]
     open_prompt = calls[0].args["prompt"]
@@ -1528,12 +1527,11 @@ def test_a_session_connected_to_a_pull_request_pushes_then_replies_on_it(
             }
         ],
     }
-    assert calls[5].args == {
-        "pr": pr_json(repo),
-        "body": "Renamed it.",
-        "key": None,
-        "agent": "implementer",
-    }
+    # The agent answers with the pull request's comment tool, which posts
+    # under the session's name. Its final message is posted nowhere.
+    [tool] = TypeAdapter(list[Tool]).validate_python(calls[3].args["tools"])
+    assert (tool.name, tool.handle) == ("comment", PR_KEY)
+    assert tool.bound == {"pr": pr_json(repo), "agent": "implementer"}
 
 
 def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
