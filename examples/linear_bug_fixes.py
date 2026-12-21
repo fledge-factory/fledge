@@ -12,15 +12,13 @@ added.
 Add LINEAR_API_KEY to `.env` for the trigger.
 """
 
-from fledge import Agent, Run, Verdict, WaitContext, until, wait, workflow
+from fledge import Agent, Run, Verdict, WaitContext, wait, workflow
 from fledge.builtin.github import (
     PullRequest,
     api,
     checks_green,
-    comment,
     mark_ready,
     open_pull_request,
-    push,
 )
 from fledge.builtin.github.pulls import review_verdict
 from fledge.builtin.harnesses import ClaudeCode
@@ -53,7 +51,7 @@ fixer = Agent("fixer", ClaudeCode())
 def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
     """Passes when the pull request is merged, and merges it once GitHub allows.
 
-    Until then, the feedback is new reviews and comments, and failing checks.
+    Until then, the feedback is failing checks and conflicts with the base.
     """
     with api.client(api.token()) as client:
         # GitHub refuses while a required review or check is missing, and the
@@ -64,7 +62,6 @@ def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
         return review_verdict(
             client,
             pr,
-            ctx.since,
             ctx.record_merge,
             record_pull_request=ctx.record_pull_request,
         )
@@ -73,16 +70,15 @@ def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
 @workflow(trigger=LinearIssues(team="ENG", label="Bug", repo=REPO))
 def linear_bug_fixes(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
-    fixer.prompt(FIX.format(work=run.work), repo)
+    session = fixer.session(repo)
+    session.prompt(FIX.format(work=run.work))
 
-    pr = open_pull_request(fixer, repo, draft=True)
-    for feedback in until(checks_green(pr), max_rounds=5):
-        fixer.prompt(feedback, repo)
-        push(fixer, pr)
+    # Connected to the pull request, the agent is given its reviews and
+    # comments and answers them there. Its commits are pushed after each turn.
+    pr = open_pull_request(session, draft=True)
+    session.connect(pr)
+    session.run(until=checks_green(pr), max_rounds=5)
     mark_ready(pr)
 
     # If the pull request is closed without merging, the run is cancelled.
-    for feedback in until(merged_when_able(pr), max_rounds=20):
-        reply = fixer.prompt(feedback, repo)
-        push(fixer, pr)
-        comment(pr, reply)
+    session.run(until=merged_when_able(pr), max_rounds=20)

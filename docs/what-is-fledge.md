@@ -14,18 +14,15 @@ person steps in.
 @workflow(trigger=GitHubIssues(repo="acme/api", label="fledge"))
 def tickets(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
-    implementer.prompt(IMPLEMENT.format(work=run.work), repo)
+    session = implementer.session(repo)
+    session.prompt(IMPLEMENT.format(work=run.work))
 
-    pr = open_pull_request(implementer, repo, draft=True)
-    for feedback in until(checks_green(pr), max_rounds=5):
-        implementer.prompt(feedback, repo)
-        push(implementer, pr)
+    pr = open_pull_request(session, draft=True)
+    session.connect(pr)
+    session.run(until=checks_green(pr), max_rounds=5)
     mark_ready(pr)
 
-    for feedback in until(merged(pr), max_rounds=20):
-        reply = implementer.prompt(feedback, repo)
-        push(implementer, pr)
-        comment(pr, reply)
+    session.run(until=merged(pr), max_rounds=20)
 ```
 
 ## Follow a change
