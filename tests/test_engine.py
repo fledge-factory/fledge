@@ -1,5 +1,5 @@
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -62,6 +62,7 @@ def entry(run: Run, call: PendingCall, result: Result) -> CallRow:
     return CallRow(
         id=uuid4(),
         run_id=run.id,
+        branch=call.branch,
         position=call.position,
         kind=call.kind,
         name=call.name,
@@ -412,3 +413,285 @@ def test_the_workflow_is_named_after_its_function() -> None:
     made: Callable[[Callable[[Run], None]], Workflow] = workflow(trigger=TRIGGER)
 
     assert made(ticket_to_pr).name == "ticket_to_pr"
+
+
+def finish(
+    flow: Workflow,
+    run: Run,
+    journal: list[CallRow],
+    name: str,
+    result: Result,
+) -> None:
+    """Record `result` for the pending call named `name`.
+
+    The call finishes a minute after the journal's latest, or after START.
+    """
+    outcome = engine.replay(flow, run, START, journal)
+    assert isinstance(outcome, Suspended), outcome
+    (call,) = [call for call in outcome.calls if call.name == name]
+    at = START + timedelta(minutes=len(journal) + 1)
+    journal.append(
+        replace(
+            entry(run, call, result),
+            started_at=at - timedelta(seconds=30),
+            finished_at=at,
+        )
+    )
+
+
+def pending(flow: Workflow, run: Run, journal: list[CallRow]) -> list[tuple[str, int]]:
+    outcome = engine.replay(flow, run, START, journal)
+    assert isinstance(outcome, Suspended), outcome
+    return [(call.branch, call.position) for call in outcome.calls]
+
+
+@step
+def slow(ctx: StepContext) -> str:
+    del ctx
+    return "slow"
+
+
+@step
+def quick(ctx: StepContext) -> str:
+    del ctx
+    return "quick"
+
+
+def test_parallel_reports_the_pending_call_of_every_branch() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        double(0)
+        engine.parallel(slow, quick)
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    assert pending(flow, run, journal) == [("", 0)]
+    finish(flow, run, journal, "double", 0)
+
+    outcome = engine.replay(flow, run, START, journal)
+
+    assert isinstance(outcome, Suspended)
+    assert [(c.branch, c.position, c.name) for c in outcome.calls] == [
+        ("1.0", 0, "slow"),
+        ("1.1", 0, "quick"),
+    ]
+
+
+@pytest.mark.parametrize("order", [["slow", "quick"], ["quick", "slow"]])
+def test_parallel_returns_results_in_argument_order_whichever_finishes_first(
+    order: list[str],
+) -> None:
+    returned: list[tuple[str, str]] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        returned.append(engine.parallel(slow, quick))
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    for name in order:
+        finish(flow, run, journal, name, name)
+
+    assert engine.replay(flow, run, START, journal) == Succeeded()
+    assert returned == [("slow", "quick")]
+
+
+def test_a_branch_carries_on_while_another_waits_on_its_first_call() -> None:
+    returned: list[tuple[str, int]] = []
+
+    def twice() -> int:
+        return double(double(1))
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        returned.append(engine.parallel(slow, twice))
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    assert pending(flow, run, journal) == [("0.0", 0), ("0.1", 0)]
+    finish(flow, run, journal, "double", 2)
+    assert pending(flow, run, journal) == [("0.0", 0), ("0.1", 1)]
+    finish(flow, run, journal, "double", 4)
+    assert pending(flow, run, journal) == [("0.0", 0)]
+    finish(flow, run, journal, "slow", "slow")
+
+    assert engine.replay(flow, run, START, journal) == Succeeded()
+    assert returned == [("slow", 4)]
+
+
+def test_calls_after_parallel_follow_it_in_the_calling_branch() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        engine.parallel(slow)
+        engine.parallel(slow)
+        quick()
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    seen = []
+    for _ in range(2):
+        seen += pending(flow, run, journal)
+        finish(flow, run, journal, "slow", "slow")
+    seen += pending(flow, run, journal)
+
+    assert seen == [("0.0", 0), ("1.0", 0), ("", 2)]
+
+
+def test_parallel_nests() -> None:
+    returned: list[object] = []
+
+    def inner() -> tuple[str, int]:
+        return engine.parallel(quick, lambda: double(1))
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        returned.append(engine.parallel(slow, inner))
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    assert pending(flow, run, journal) == [("0.0", 0), ("0.1/0.0", 0), ("0.1/0.1", 0)]
+    finish(flow, run, journal, "double", 2)
+    finish(flow, run, journal, "slow", "slow")
+    assert pending(flow, run, journal) == [("0.1/0.0", 0)]
+    finish(flow, run, journal, "quick", "quick")
+
+    assert engine.replay(flow, run, START, journal) == Succeeded()
+    assert returned == [("slow", ("quick", 2))]
+
+
+def test_a_failure_in_a_branch_is_raised_by_parallel_without_the_other_branches() -> (
+    None
+):
+    caught: list[str] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        try:
+            engine.parallel(slow, quick)
+        except StepFailed as err:
+            caught.append(str(err))
+        double(1)
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    finish(flow, run, journal, "quick", Fails("boom"))
+
+    # The slow branch is still pending, and the workflow is past parallel.
+    assert pending(flow, run, journal) == [("", 1)]
+    assert caught[-1] == "boom"
+
+
+@pytest.mark.parametrize("order", [["slow", "quick"], ["quick", "slow"]])
+def test_parallel_raises_the_failure_that_happened_first(order: list[str]) -> None:
+    caught: list[str] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        try:
+            engine.parallel(slow, quick)
+        except StepFailed as err:
+            caught.append(str(err))
+
+    run = Run(uuid4(), WORK)
+    first = order[0]
+    journal: list[CallRow] = []
+    outcome = engine.replay(flow, run, START, journal)
+    assert isinstance(outcome, Suspended)
+    by_name = {call.name: call for call in outcome.calls}
+    for minute, name in enumerate(order, start=1):
+        at = START + timedelta(minutes=minute)
+        journal.append(replace(entry(run, by_name[name], Fails(name)), finished_at=at))
+        assert engine.replay(flow, run, START, journal) == Succeeded()
+
+    # The second failure does not change what an earlier replay raised.
+    assert caught == [first, first]
+
+
+def test_an_uncaught_failure_in_a_branch_fails_the_run() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        engine.parallel(slow, quick)
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    finish(flow, run, journal, "quick", Fails("boom"))
+
+    assert engine.replay(flow, run, START, journal) == Failed("StepFailed: boom")
+
+
+def test_run_stopped_in_a_branch_cancels_the_run() -> None:
+    def stops() -> None:
+        quick()
+        stop()
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        try:
+            engine.parallel(slow, stops)
+        except Exception:  # noqa: BLE001 - the blind except is what is under test
+            double(1)
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    finish(flow, run, journal, "quick", "quick")
+
+    assert engine.replay(flow, run, START, journal) == Cancelled()
+
+
+def test_each_branch_has_its_own_clock() -> None:
+    clocks: dict[str, datetime] = {}
+
+    def first() -> None:
+        clocks["first starts"] = engine.clock()
+        slow()
+        clocks["first ends"] = engine.clock()
+
+    def second() -> None:
+        quick()
+        clocks["second ends"] = engine.clock()
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        double(1)
+        engine.parallel(first, second)
+        clocks["after"] = engine.clock()
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    finish(flow, run, journal, "double", 2)
+    finish(flow, run, journal, "quick", "quick")
+    finish(flow, run, journal, "slow", "slow")
+
+    assert engine.replay(flow, run, START, journal) == Succeeded()
+    minutes = {
+        name: (at - START) // timedelta(minutes=1) for name, at in clocks.items()
+    }
+    assert minutes == {
+        "first starts": 1,
+        "first ends": 3,
+        "second ends": 2,
+        "after": 3,
+    }
+
+
+def test_a_wait_in_a_branch_keeps_the_handles_parallel_was_called_with() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        with engine.answered_by(["ticket"]):
+            engine.parallel(slow, quick)
+
+    outcome = engine.replay(flow, Run(uuid4(), WORK), START, [])
+
+    assert isinstance(outcome, Suspended)
+    assert [call.handles for call in outcome.calls] == [["ticket"], ["ticket"]]

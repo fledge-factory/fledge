@@ -4,6 +4,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import anyio
+import psycopg
 import pytest
 from pydantic import JsonValue
 
@@ -382,3 +383,24 @@ async def test_active_runs_their_running_calls_and_last_run_times(
     calls = await store.running_calls([done.id, waiting.id, idle.id])
     assert calls == {waiting.id: wait}
     assert await store.last_run_times() == {"ticket_to_pr": idle.created_at}
+
+
+async def test_a_position_is_unique_within_a_branch_of_a_run(store: Store) -> None:
+    run = await make_run(store)
+    root = await make_call(store, run, 0)
+    branches = [
+        await store.create_call(
+            run.id, 0, "step", "call0", function="w:call0", args={}, branch=branch
+        )
+        for branch in ["1.0", "1.1"]
+    ]
+
+    assert [call.id for call in await store.list_journal(run.id)] == [
+        root.id,
+        *(call.id for call in branches),
+    ]
+    assert [call.branch for call in branches] == ["1.0", "1.1"]
+    with pytest.raises(psycopg.errors.UniqueViolation):
+        await store.create_call(
+            run.id, 0, "step", "call0", function="w:call0", args={}, branch="1.1"
+        )

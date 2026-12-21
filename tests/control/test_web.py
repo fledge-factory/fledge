@@ -915,3 +915,31 @@ async def test_workflows_that_failed_to_load_are_shown(store: Store) -> None:
     assert "Failed to load" in html
     assert "ConnectionError: 301" in html
     assert errors == {"review": "ConnectionError: 301"}
+
+
+async def test_a_call_made_in_a_branch_is_listed_with_its_branch(
+    client: httpx.AsyncClient, store: Store
+) -> None:
+    run = await make_run(store)
+    await make_step(store, run, 0, "checkout")
+    for index, name in enumerate(["general", "security"]):
+        await store.create_call(
+            run.id,
+            0,
+            kind="step",
+            name=name,
+            function=f"fledge.steps:{name}",
+            args={},
+            branch=f"1.{index}",
+        )
+
+    body = (await client.get(f"/api/runs/{run.id}")).json()
+    assert [(c["name"], c["branch"], c["position"]) for c in body["calls"]] == [
+        ("checkout", "", 0),
+        ("general", "1.0", 0),
+        ("security", "1.1", 0),
+    ]
+
+    html = (await client.get(f"/runs/{run.id}")).text
+    for ref in ["#0", "#1.0/0", "#1.1/0"]:
+        assert f'<span class="mono muted">{ref}</span>' in html
