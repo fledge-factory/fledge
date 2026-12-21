@@ -38,7 +38,6 @@ protocol is the same in all of them."""
 CALL_TIMEOUT_SECONDS = 120.0
 
 _TOOLS_FILE = "fledge_tools.json"
-_CALLS_FILE = "fledge_tool_calls.jsonl"
 
 _PARSE_ERROR = -32700
 _INVALID_REQUEST = -32600
@@ -46,17 +45,6 @@ _METHOD_NOT_FOUND = -32601
 _INVALID_PARAMS = -32602
 
 _TOOLS: TypeAdapter[list[Tool]] = TypeAdapter(list[Tool])
-
-
-@dataclass(frozen=True)
-class Called:
-    """A tool call that ran without an error."""
-
-    name: str
-    handle: str
-
-
-_CALLED: TypeAdapter[Called] = TypeAdapter(Called)
 
 
 class _Request(BaseModel):
@@ -83,29 +71,11 @@ def server_argv(turn: Turn) -> list[str]:
     return [sys.executable, "-m", "fledge.toolserver", str(turn.state_dir)]
 
 
-def clear_calls(state_dir: Path) -> None:
-    (state_dir / _CALLS_FILE).unlink(missing_ok=True)
-
-
-def calls(state_dir: Path) -> list[Called]:
-    """The calls the server has run since `clear_calls`."""
-    file = state_dir / _CALLS_FILE
-    if not file.exists():
-        return []
-    return [_CALLED.validate_json(line) for line in file.read_text().splitlines()]
-
-
-def record_call(state_dir: Path, called: Called) -> None:
-    with (state_dir / _CALLS_FILE).open("ab") as file:
-        file.write(_CALLED.dump_json(called) + b"\n")
-
-
 @dataclass
 class Server:
     tools: Sequence[Tool]
     call: Callable[[str, dict[str, JsonValue]], ToolCallOut]
     """Asks the control plane to run a tool."""
-    record: Callable[[Called], None]
 
     def serve(self, stdin: TextIO, stdout: TextIO) -> None:
         """Answer each request on `stdin` until it closes."""
@@ -186,7 +156,6 @@ class Server:
             )
         if out.is_error:
             return _content(out.text, is_error=True)
-        self.record(Called(name, tool.handle))
         return _content(out.text, is_error=False)
 
 
@@ -215,11 +184,7 @@ def main(argv: Sequence[str]) -> int:
         timeout=httpx.Timeout(5.0, read=CALL_TIMEOUT_SECONDS),
     ) as client:
         control_plane = ControlPlane(client, step_run_id)
-        server = Server(
-            tools,
-            control_plane.call_tool,
-            lambda called: record_call(state_dir, called),
-        )
+        server = Server(tools, control_plane.call_tool)
         server.serve(sys.stdin, sys.stdout)
     return 0
 

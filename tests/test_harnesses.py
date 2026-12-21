@@ -248,7 +248,10 @@ def test_claude_loads_the_tool_server_for_a_turn_with_tools(
             "fledge": {"type": "stdio", "command": server[0], "args": server[1:]}
         }
     }
-    assert "--settings" not in argv
+    # The agent is told the tool's name as Claude Code gives it, because
+    # Claude Code does not list an MCP server's tools to the agent itself.
+    told = str(argv[argv.index("--append-system-prompt") + 1])
+    assert "- mcp__fledge__comment: Comment." in told
     # What the server started by that command would offer.
     [written] = json.loads((turn.state_dir / "fledge_tools.json").read_text())
     assert written["name"] == "comment"

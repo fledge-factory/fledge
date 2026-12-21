@@ -91,9 +91,6 @@ class FakeHandle:
     def after_turn(self, session: Session) -> None:
         acted(self.key, f"after a turn of {session.agent.name}")
 
-    def respond(self, session: Session, message: str) -> None:
-        acted(self.key, f"reply from {session.agent.name}: {message}")
-
 
 @wait
 def approved(ctx: WaitContext) -> Verdict:
@@ -110,19 +107,8 @@ def feedback(
     }
 
 
-def turn(
-    message: str,
-    delivered: Sequence[str] = (),
-    *,
-    used: Sequence[str] = (),
-    structured: JsonValue = None,
-) -> JsonValue:
-    return {
-        "message": message,
-        "structured": structured,
-        "delivered": list(delivered),
-        "used": list(used),
-    }
+def turn(message: str, structured: JsonValue = None) -> JsonValue:
+    return {"message": message, "structured": structured}
 
 
 def finished_at(position: int) -> datetime:
@@ -186,7 +172,6 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
             turn("renamed"),
             None,
             None,
-            None,
             feedback("tests fail"),
             turn("fixed"),
             None,
@@ -201,7 +186,6 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", PULL, "reply from fixer: renamed"),
         ("approved",),
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
@@ -220,7 +204,7 @@ def test_run_prompts_with_each_round_of_feedback_until_the_check_passes() -> Non
     ] * 2
 
 
-def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
+def test_the_final_message_goes_to_the_workflow_and_is_posted_nowhere() -> None:
     answers: list[str] = []
 
     @workflow(trigger=TRIGGER)
@@ -230,7 +214,7 @@ def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
         session.connect(FakeHandle(ISSUE), FakeHandle(PULL))
         answers.append(session.prompt("fix the bug"))
 
-    outcome, calls = drive(flow, [turn("used tabs", [ISSUE, "web"]), None, None, None])
+    outcome, calls = drive(flow, [turn("used tabs"), None, None])
 
     assert outcome == Succeeded()
     assert answers[-1] == "used tabs"
@@ -238,7 +222,6 @@ def test_guidance_delivered_during_a_turn_is_answered_on_its_handle() -> None:
         ("fixer",),
         ("acted", ISSUE, "after a turn of fixer"),
         ("acted", PULL, "after a turn of fixer"),
-        ("acted", ISSUE, "reply from fixer: used tabs"),
     ]
 
 
@@ -322,7 +305,6 @@ def test_handles_are_asked_before_a_check_that_takes_a_step() -> None:
             feedback("stop and rename it", PULL),
             turn("renamed"),
             None,
-            None,
             PASSED,
             approval,
         ],
@@ -334,7 +316,6 @@ def test_handles_are_asked_before_a_check_that_takes_a_step() -> None:
     assert [call.name for call in calls] == [
         "events",
         "fixer",
-        "acted",
         "acted",
         "events",
         "reviewer",
@@ -448,37 +429,12 @@ def test_a_session_refuses_two_tools_of_the_same_name() -> None:
     assert "two tools the same name" in outcome.error
 
 
-def replies(calls: Sequence[PendingCall]) -> list[tuple[str, ...]]:
-    return [entry for entry in summary(calls) if entry[-1].startswith("reply")]
-
-
-def test_the_final_message_is_not_posted_where_the_agent_used_a_tool() -> None:
-    @workflow(trigger=TRIGGER)
-    def flow(run: Run) -> None:
-        del run
-        session = fixer.session(REPO)
-        session.connect(
-            FakeHandle(ISSUE, tool="note_issue"), FakeHandle(PULL, tool="note_pull")
-        )
-        session.prompt("fix the bug")
-
-    answered = [ISSUE, PULL]
-    _, with_tool = drive(flow, [turn("done", answered, used=[PULL]), None, None, None])
-    _, without = drive(flow, [turn("done", answered), None, None, None, None])
-
-    assert replies(with_tool) == [("acted", ISSUE, "reply from fixer: done")]
-    assert replies(without) == [
-        ("acted", ISSUE, "reply from fixer: done"),
-        ("acted", PULL, "reply from fixer: done"),
-    ]
-
-
 @dataclass(frozen=True)
 class Plan:
     steps: list[str]
 
 
-def test_the_final_message_of_a_typed_result_is_never_posted() -> None:
+def test_prompt_returns_a_typed_result() -> None:
     plans: list[Plan] = []
 
     @workflow(trigger=TRIGGER)
@@ -488,9 +444,61 @@ def test_the_final_message_of_a_typed_result_is_never_posted() -> None:
         session.connect(FakeHandle(ISSUE))
         plans.append(session.prompt("plan it", returns=Plan))
 
-    result = turn("{}", [ISSUE], structured={"steps": ["a"]})
+    result = turn("{}", {"steps": ["a"]})
     outcome, calls = drive(flow, [result, None])
 
     assert outcome == Succeeded()
     assert plans[-1] == Plan(["a"])
     assert summary(calls) == [("fixer",), ("acted", ISSUE, "after a turn of fixer")]
+
+
+def test_two_sessions_work_on_one_handle_at_the_same_time() -> None:
+    general = Agent("general", UnusedHarness())
+    security = Agent("security", UnusedHarness())
+
+    def review(agent: Agent) -> None:
+        session = agent.session(REPO)
+        session.connect(FakeHandle(PULL))
+        session.prompt("Review it.")
+        session.run(until=approved(), max_rounds=3)
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        engine.parallel(lambda: review(general), lambda: review(security))
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    rounds: list[list[str]] = []
+    results: dict[str, JsonValue] = {"acted": None, "approved": PASSED}
+    outcome = engine.replay(flow, run, START, journal)
+    while isinstance(outcome, Suspended):
+        rounds.append([call.name for call in outcome.calls])
+        journal.extend(
+            CallRow(
+                id=uuid4(),
+                run_id=run.id,
+                branch=call.branch,
+                position=call.position,
+                kind=call.kind,
+                name=call.name,
+                function=call.function,
+                args=call.args,
+                status="succeeded",
+                result=results.get(call.name, turn("reviewed")),
+                error=None,
+                token_hash="",
+                started_at=finished_at(call.position) - timedelta(seconds=30),
+                finished_at=finished_at(call.position),
+            )
+            for call in outcome.calls
+        )
+        outcome = engine.replay(flow, run, START, journal)
+
+    # Both agents' turns are pending at once, and so is each later call.
+    assert outcome == Succeeded()
+    assert rounds == [
+        ["general", "security"],
+        ["acted", "acted"],
+        ["approved", "approved"],
+    ]

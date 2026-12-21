@@ -47,6 +47,8 @@ class CallOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    branch: str = ""
+    """Which branch of the run made the call. Empty unless `parallel` did."""
     position: int
     kind: CallKind
     name: str
@@ -109,13 +111,16 @@ async def run_detail(store: Store, run_id: UUID) -> RunDetail:
     run = await store.get_run(run_id)
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "run not found")
+    # Branches of a run make calls at the same time, so the calls are listed
+    # in the order they started. Within a branch that is the call order.
+    journal = sorted(await store.list_journal(run_id), key=lambda c: c.started_at)
     return RunDetail(
         run=RunOut.model_validate(run),
         pull_requests=[
             PullRequestOut.model_validate(pr)
             for pr in await store.list_pull_requests(run_id)
         ],
-        calls=[CallOut.model_validate(c) for c in await store.list_journal(run_id)],
+        calls=[CallOut.model_validate(c) for c in journal],
         guidance=[guidance_out(g) for g in await store.list_guidance(run_id)],
     )
 

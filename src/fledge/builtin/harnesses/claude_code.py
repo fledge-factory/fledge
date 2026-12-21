@@ -244,7 +244,17 @@ def _tool_argv(turn: Turn) -> list[str]:
             }
         }
     }
-    return ["--mcp-config", json.dumps(mcp)]
+    # Claude Code loads an MCP server's tools after the turn starts and does
+    # not list them to the agent, which then reaches for the shell instead.
+    listed = "\n".join(
+        f"- mcp__{toolserver.SERVER_NAME}__{tool.name}: {tool.description}"
+        for tool in turn.tools
+    )
+    told = (
+        "You have these tools for this turn. Use them instead of doing the "
+        f"same thing another way:\n{listed}"
+    )
+    return ["--mcp-config", json.dumps(mcp), "--append-system-prompt", told]
 
 
 @dataclass(frozen=True)

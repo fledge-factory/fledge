@@ -1,13 +1,13 @@
 """Agents: a harness with a sandbox and a session that lasts the run."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import overload
 
 from pydantic import JsonValue, PydanticSchemaGenerationError, TypeAdapter
 
-from fledge import engine, toolserver
+from fledge import engine
 from fledge.checks import (
     Check,
     Feedback,
@@ -37,10 +37,6 @@ class Review:
 class TurnOutput:
     message: str
     structured: JsonValue
-    delivered: list[str] = field(default_factory=list)
-    """The handle keys of the guidance the agent was given during the turn."""
-    used: list[str] = field(default_factory=list)
-    """The key of the handle of each tool the agent called during the turn."""
 
 
 @dataclass(frozen=True)
@@ -203,10 +199,7 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     session_file = home / "session"
     session_id = session_file.read_text() if session_file.exists() else None
     prepare_agent_git()
-    delivered: list[str] = []
-    used: list[str] = []
     while True:
-        toolserver.clear_calls(state_dir)
         turn = harness.run_turn(
             Turn(prompt, repo.path, state_dir, session_id, schema, tools),
             ctx.agent_event,
@@ -217,13 +210,11 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         # if a later one fails the step.
         if turn.usage is not None:
             ctx.record_usage(agent.name, turn.usage)
-        used += [call.handle for call in toolserver.calls(state_dir)]
         guidance = ctx.claim_guidance(handles)
         if not guidance:
             break
         ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
-        delivered += [event.handle for event in guidance]
         prompt = _guidance_prompt(guidance)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
-    return TurnOutput(turn.final_message, turn.structured, delivered, used)
+    return TurnOutput(turn.final_message, turn.structured)

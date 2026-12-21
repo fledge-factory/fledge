@@ -13,7 +13,6 @@ from pydantic import BaseModel, Field, JsonValue, ValidationError
 from fledge import toolserver
 from fledge.harnesses import Turn
 from fledge.tools import Tool, ToolResult, bind, run
-from fledge.toolserver import Called
 from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
 STEP_RUN_ID = uuid4()
@@ -213,7 +212,6 @@ def test_the_server_speaks_mcp_as_claude_code_does(
             {"name": "post", "arguments": {"body": "hi"}},
         )
     ]
-    assert toolserver.calls(tmp_path) == [Called("post", PULL)]
 
 
 def test_the_server_offers_its_latest_protocol_to_a_client_it_does_not_know(
@@ -276,4 +274,3 @@ def test_a_failed_or_refused_call_is_an_error_to_the_agent_and_is_not_counted(
         ("this turn has no tool named 'merge'", True),
     ]
     assert len(control_plane.requests) == 2
-    assert toolserver.calls(tmp_path) == []

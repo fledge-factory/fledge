@@ -83,7 +83,7 @@ class CallRow:
     id: UUID
     run_id: UUID
     position: int
-    """The call's position among the calls of its run, from 0."""
+    """The call's position among the calls of its branch, from 0."""
     kind: CallKind
     name: str
     function: str
@@ -96,6 +96,8 @@ class CallRow:
     """Of the token a step's container authenticates with. None for a wait."""
     started_at: datetime
     finished_at: datetime | None
+    branch: str = ""
+    """Which branch of the run made the call: see `engine.PendingCall.branch`."""
 
 
 @dataclass(frozen=True)
@@ -484,7 +486,7 @@ class Store:
             return await cur.fetchall()
 
     async def running_calls(self, run_ids: Sequence[UUID]) -> dict[UUID, CallRow]:
-        """Each run's latest running call, for runs that have one."""
+        """Each run's most recently started running call, for runs that have one."""
         async with (
             self._pool.connection() as conn,
             conn.cursor(row_factory=class_row(CallRow)) as cur,
@@ -493,7 +495,7 @@ class Store:
                 sql.SQL(
                     "SELECT DISTINCT ON (run_id) {} FROM calls "
                     "WHERE run_id = ANY(%s) AND status = 'running' "
-                    "ORDER BY run_id, position DESC"
+                    "ORDER BY run_id, started_at DESC, branch, position DESC"
                 ).format(_CALL),
                 (list(run_ids),),
             )
@@ -541,6 +543,7 @@ class Store:
         function: str,
         args: dict[str, JsonValue],
         token_hash: str | None = None,
+        branch: str = "",
     ) -> CallRow:
         async with (
             self._pool.connection() as conn,
@@ -549,10 +552,19 @@ class Store:
             await cur.execute(
                 sql.SQL(
                     "INSERT INTO calls "
-                    "(run_id, position, kind, name, function, args, token_hash) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING {}"
+                    "(run_id, branch, position, kind, name, function, args, token_hash) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {}"
                 ).format(_CALL),
-                (run_id, position, kind, name, function, Jsonb(args), token_hash),
+                (
+                    run_id,
+                    branch,
+                    position,
+                    kind,
+                    name,
+                    function,
+                    Jsonb(args),
+                    token_hash,
+                ),
             )
             return _one(await cur.fetchone())
 
@@ -568,14 +580,14 @@ class Store:
             return await cur.fetchone()
 
     async def list_journal(self, run_id: UUID) -> list[CallRow]:
-        """In call order."""
+        """By branch, and in call order within a branch."""
         async with (
             self._pool.connection() as conn,
             conn.cursor(row_factory=class_row(CallRow)) as cur,
         ):
             await cur.execute(
                 sql.SQL(
-                    "SELECT {} FROM calls WHERE run_id = %s ORDER BY position"
+                    "SELECT {} FROM calls WHERE run_id = %s ORDER BY branch, position"
                 ).format(_CALL),
                 (run_id,),
             )

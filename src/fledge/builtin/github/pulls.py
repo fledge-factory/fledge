@@ -103,9 +103,6 @@ class PullRequest:
     def after_turn(self, session: Session) -> None:
         """Nothing: reading and answering a pull request does not push to it."""
 
-    def respond(self, session: Session, message: str) -> None:
-        comment(self, message, agent=session.name)
-
     def tools(self, session: Session) -> Sequence[Tool]:
         return [
             bind(
@@ -114,8 +111,10 @@ class PullRequest:
                 name="comment",
                 description=(
                     f"Post a comment in the conversation of pull request "
-                    f"#{self.number} ({self.url}). Use it to tell the people "
-                    "following the pull request something."
+                    f"#{self.number} ({self.url}). Use it to answer reviews "
+                    "and comments made there, and to tell the people following "
+                    "the pull request something. Nothing else you write is "
+                    "posted."
                 ),
                 pr=self,
                 agent=session.name,
@@ -147,9 +146,6 @@ class Branch:
         # there is uncommitted work or origin has commits to merge.
         if push_commits(self.repo) == "needs_agent":
             _push(session.agent, self.repo, session.name)
-
-    def respond(self, session: Session, message: str) -> None:
-        """Nothing: no one speaks on a branch."""
 
     def tools(self, session: Session) -> Sequence[Tool]:
         del session

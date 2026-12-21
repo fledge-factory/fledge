@@ -1,0 +1,6 @@
+Bash: find . -maxdepth 2 -iname "README*"
+Read: ./README.md
+Bash: ls -la; cat package.json 2>/dev/null | head -20
+Edit: ./README.md
+mcp__fledge__comment
+Fixed the README title casing (`# demo` → `# Demo`) and replied to Alice's comment on PR #5 confirming it wasn't intentional and is now corrected.
