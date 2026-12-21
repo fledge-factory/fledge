@@ -376,3 +376,55 @@ def test_a_later_run_asks_for_feedback_since_the_earlier_one_returned() -> None:
         START.isoformat(),
         finished_at(0).isoformat(),
     ]
+
+
+def test_two_sessions_work_on_one_handle_at_the_same_time() -> None:
+    general = Agent("general", UnusedHarness())
+    security = Agent("security", UnusedHarness())
+
+    def review(agent: Agent) -> None:
+        session = agent.session(REPO)
+        session.connect(FakeHandle(PULL))
+        session.prompt("Review it.")
+        session.run(until=approved(), max_rounds=3)
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        engine.parallel(lambda: review(general), lambda: review(security))
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    rounds: list[list[str]] = []
+    results: dict[str, JsonValue] = {"acted": None, "approved": PASSED}
+    outcome = engine.replay(flow, run, START, journal)
+    while isinstance(outcome, Suspended):
+        rounds.append([call.name for call in outcome.calls])
+        journal.extend(
+            CallRow(
+                id=uuid4(),
+                run_id=run.id,
+                branch=call.branch,
+                position=call.position,
+                kind=call.kind,
+                name=call.name,
+                function=call.function,
+                args=call.args,
+                status="succeeded",
+                result=results.get(call.name, turn("reviewed")),
+                error=None,
+                token_hash="",
+                started_at=finished_at(call.position) - timedelta(seconds=30),
+                finished_at=finished_at(call.position),
+            )
+            for call in outcome.calls
+        )
+        outcome = engine.replay(flow, run, START, journal)
+
+    # Both agents' turns are pending at once, and so is each later call.
+    assert outcome == Succeeded()
+    assert rounds == [
+        ["general", "security"],
+        ["acted", "acted"],
+        ["approved", "approved"],
+    ]
