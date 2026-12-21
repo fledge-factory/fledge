@@ -1,5 +1,6 @@
 """Sessions: an agent at work in a repository, connected to where people respond."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, overload
@@ -10,9 +11,11 @@ from fledge import engine
 from fledge.checks import (
     Check,
     Feedback,
+    FeedbackItem,
     Passed,
     RoundsExhausted,
     Stopped,
+    evaluate_with,
     render_feedback,
 )
 from fledge.core import Repo
@@ -27,16 +30,18 @@ if TYPE_CHECKING:
 class Session:
     """What `Agent.session` makes.
 
-    Feedback and guidance that come from a connected handle go to this agent,
-    and its reply is posted back there.
+    What is said on a connected handle goes to this agent, and its reply is
+    posted back there.
     """
 
     agent: "Agent"
     repo: Repo
+    name: str
+    """Names the conversation the agent keeps across turns, and what the
+    session writes on its handles. Two sessions of a run need different names."""
+    since: datetime
+    """Up to when the session has been given what was said on its handles."""
     handles: list[Handle] = field(default_factory=list)
-    since: datetime | None = None
-    """When `run` last returned. The next `run` asks its check for feedback
-    from then on, so nothing given in between is missed."""
 
     def connect(self, *handles: Handle) -> None:
         self.handles.extend(handles)
@@ -62,7 +67,11 @@ class Session:
             answered = set()
         schema = None if returns is None else TypeAdapter(returns).json_schema()
         output = self.agent.turn(
-            text, self.repo, schema, [handle.key for handle in self.handles]
+            text,
+            self.repo,
+            schema,
+            [handle.key for handle in self.handles],
+            session=self.name,
         )
         answered.update(output.delivered)
         # Every handle acts before any reply is posted, so a reply that says
@@ -76,32 +85,49 @@ class Session:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
 
-    def run(self, *, until: Check, max_rounds: int) -> None:
-        """Prompt the agent with the check's feedback, and with guidance from
-        the connected handles, until the check passes.
+    def feedback(self, *, until: Check, max_rounds: int) -> Iterator[Feedback]:
+        """Yield what the session should act on next, until the check passes:
+        the check's feedback, and what was said on the connected handles.
 
-        Raises RoundsExhausted if it has not passed after `max_rounds` rounds,
-        and RunStopped if the check says the run should stop.
+        Raises RoundsExhausted if the check has not passed after `max_rounds`
+        rounds, and RunStopped if it says the run should stop.
         """
-        since = engine.clock() if self.since is None else self.since
         rounds = 0
         while True:
             with engine.answered_by([handle.key for handle in self.handles]):
-                verdict = until.evaluate(since)
+                verdict = evaluate_with(
+                    until, self.since, [self._hear(handle) for handle in self.handles]
+                )
+            self.since = engine.clock()
             if isinstance(verdict, Passed):
-                break
+                return
             if isinstance(verdict, Stopped):
                 raise RunStopped
-            # Other sessions see what this agent writes on a shared handle;
-            # this one must not be prompted with its own words.
-            items = [item for item in verdict.items if item.sender != self.agent.name]
-            if not items:
-                since = engine.clock()
-                continue
-            verdict = Feedback(items)
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")
             rounds += 1
-            since = engine.clock()
-            self.prompt(verdict)
-        self.since = engine.clock()
+            yield verdict
+
+    def run(self, *, until: Check, max_rounds: int) -> None:
+        """Prompt the agent with each round of `feedback` until the check passes."""
+        for feedback in self.feedback(until=until, max_rounds=max_rounds):
+            self.prompt(feedback)
+
+    def _hear(self, handle: Handle) -> "_Heard":
+        return _Heard(self, handle)
+
+
+@dataclass(frozen=True)
+class _Heard:
+    """What a handle reports to a session: everything but the session's own words,
+    which other sessions on the same handle do receive."""
+
+    session: Session
+    handle: Handle
+
+    def __call__(self, since: datetime) -> list[FeedbackItem]:
+        return [
+            item
+            for item in self.handle.events(self.session, since)
+            if item.sender != self.session.name
+        ]

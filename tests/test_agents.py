@@ -181,6 +181,7 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "repo": REPO_JSON,
         "schema": None,
         "handles": [],
+        "session": "implementer",
     }
 
 
@@ -317,6 +318,7 @@ def turn_args(
         },
         "schema": schema,
         "handles": [],
+        "session": "dev",
     }
 
 
