@@ -40,7 +40,7 @@ The run page shows:
 
 Comment on the issue when you want to redirect an agent. The comment reaches
 the agent as guidance. Comments that are waiting for the agent, and the ones
-already delivered, are listed under Inbox on the run page.
+already delivered, are listed under **Inbox** on the run page.
 
 The agent receives guidance when its current turn ends, and continues in the
 same session. If the run is waiting on CI or review, the guidance is handed to
