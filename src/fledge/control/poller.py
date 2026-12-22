@@ -20,6 +20,9 @@ class Poller:
         self._triggers = triggers
         self._interval = config.poll_interval_seconds
 
+    def set_triggers(self, triggers: Mapping[str, TriggerBinding]) -> None:
+        self._triggers = triggers
+
     async def run_forever(self) -> None:
         while True:
             await self.poll_once()
