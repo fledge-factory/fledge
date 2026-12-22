@@ -38,12 +38,12 @@ def test_schedule_matches(schedule: str, moment: datetime, expected: bool) -> No
     "schedule", ["* * * *", "60 * * * *", "* 24 * * *", "*/0 * * * *", "a * * * *"]
 )
 def test_bad_schedule_is_rejected(schedule: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r"five fields|outside|step|invalid literal"):
         Cron(schedule=schedule, repo="acme/widgets")
 
 
 def test_bad_repo_is_rejected() -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="owner/name"):
         Cron(schedule="* * * * *", repo="nope")
 
 

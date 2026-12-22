@@ -122,7 +122,7 @@ class CronTrigger:
             )
         ]
 
-    def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
+    def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:  # noqa: ARG002 - the Trigger protocol fixes the signature
         return []
 
 
