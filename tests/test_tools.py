@@ -204,3 +204,9 @@ def test_a_withdrawn_offer_leaves_no_credential_behind(
     toolcall.withdraw(tmp_path)
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_command_run_in_a_turn_without_tools_says_so(tmp_path: Path) -> None:
+    result = call(tmp_path, "post", "{}")
+
+    assert (result.returncode, result.stdout) == (2, "this turn has no tools\n")

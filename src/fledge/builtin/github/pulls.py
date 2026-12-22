@@ -162,7 +162,7 @@ class Branch:
         # Fledge pushes what needs no judgement. The agent is asked only when
         # there is uncommitted work or origin has commits to merge.
         if push_commits(self.repo) == "needs_agent":
-            _push(session.agent, self.repo, session.name)
+            _push(session.agent, self.repo, session.name, session.tools())
 
     def tools(self, session: Session) -> Sequence[Tool]:
         del session
@@ -446,7 +446,14 @@ def open_pull_request(
     if isinstance(agent, Session):
         session = agent
         prompt = _open_prompt(session.repo, ticket_url, draft=draft)
-        session.agent.turn(prompt, session.repo, None, (), session=session.name)
+        session.agent.turn(
+            prompt,
+            session.repo,
+            None,
+            (),
+            session=session.name,
+            tools=session.tools(),
+        )
         pr = verify_opened(session.repo)
         session.connect(pr.branch)
         return pr
@@ -461,8 +468,8 @@ def push(agent: Agent, pr: PullRequest) -> None:
     _push(agent, pr.repo, agent.name)
 
 
-def _push(agent: Agent, repo: Repo, session: str) -> None:
-    agent.turn(_push_prompt(repo), repo, None, (), session=session)
+def _push(agent: Agent, repo: Repo, session: str, tools: Sequence[Tool] = ()) -> None:
+    agent.turn(_push_prompt(repo), repo, None, (), session=session, tools=tools)
     verify_pushed(repo)
 
 

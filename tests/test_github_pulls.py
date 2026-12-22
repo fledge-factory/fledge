@@ -13,6 +13,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from fledge import engine
 from fledge.agents import Agent
+from fledge.builtin import linear
 from fledge.builtin.github import (
     PullRequest,
     api,
@@ -1572,6 +1573,41 @@ def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
     push_prompt = calls[2].args["prompt"]
     assert isinstance(push_prompt, str)
     assert "merge" in push_prompt
+
+
+def test_the_agent_keeps_its_sessions_tools_when_it_opens_and_pushes(
+    tmp_path: Path,
+) -> None:
+    repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
+
+    @workflow(trigger=GitHubIssues("acme/api", "fledge"))
+    def fix(run: Run) -> None:
+        session = implementer.session(repo)
+        session.connect(linear.issue(run.work))
+        open_pull_request(session)
+        session.prompt("Fix it.")
+
+    run = Run(uuid4(), WORK)
+    results: list[JsonValue] = [
+        {"message": "Opened it.", "structured": None},
+        {"repo": repo_json(repo), "number": 5, "url": "https://example.com/pull/5"},
+        {"message": "Fixed.", "structured": None},
+        "needs_agent",
+        {"message": "Merged and pushed.", "structured": None},
+        None,
+    ]
+    journal: list[CallRow] = []
+    tools: list[list[str]] = []
+    for result in results:
+        outcome = engine.replay(fix, run, SINCE, journal)
+        assert isinstance(outcome, engine.Suspended)
+        if outcome.call.name == "implementer":
+            given = TypeAdapter(list[Tool]).validate_python(outcome.call.args["tools"])
+            tools.append([tool.name for tool in given])
+        journal.append(entry(run, outcome.call, result))
+
+    assert engine.replay(fix, run, SINCE, journal) == engine.Succeeded()
+    assert tools == [["comment_on_issue", "set_issue_status"]] * 3
 
 
 @pytest.mark.usefixtures("token")

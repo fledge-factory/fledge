@@ -101,7 +101,11 @@ def withdraw(state_dir: Path) -> None:
 def main(state_dir: Path, name: str, stdin: TextIO, stdout: TextIO) -> int:
     """Returns 0 if the tool ran, 1 if it failed or was refused, and 2 if the
     command was not given a tool of this turn and a JSON object."""
-    offered = _OFFER.validate_json((state_dir / _FILE).read_bytes())
+    try:
+        offered = _OFFER.validate_json((state_dir / _FILE).read_bytes())
+    except FileNotFoundError:
+        stdout.write("this turn has no tools\n")
+        return 2
     if name not in offered.tools:
         stdout.write(f"this turn has no tool named {name!r}; it has {offered.tools}\n")
         return 2
