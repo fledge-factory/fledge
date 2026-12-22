@@ -286,12 +286,22 @@ label. The run works in the GitHub repository `repo`, and comments people add
 to the Linear issue reach the agent as guidance. Set `LINEAR_CLIENT_ID` and
 `LINEAR_CLIENT_SECRET` to the [credentials of your Linear app](reference.md#credentials).
 
+Connect a session to the issue and the agent can comment on it too: to ask
+the person who filed it a question, answer what they wrote, or report what it
+did. Its comments are posted as your Linear app.
+
 ```python
+from fledge.builtin import linear
 from fledge.builtin.triggers import LinearIssues
 
 
 @workflow(trigger=LinearIssues(team="ENG", label="fledge", repo="owner/name"))
-def linear_tickets(run: Run) -> None: ...
+def linear_tickets(run: Run) -> None:
+    repo = clone_repo(run.work.repo_url)
+    session = implementer.session(repo)
+    session.connect(linear.issue(run.work))
+    session.prompt(IMPLEMENT.format(work=run.work))
+    ...
 ```
 
 [`examples/linear_bug_fixes.py`](https://github.com/fledge-factory/fledge/blob/main/examples/linear_bug_fixes.py)

@@ -8,10 +8,11 @@ from pydantic import BaseModel, Field
 
 from fledge.builtin.github import api as github
 from fledge.builtin.linear.api import CLIENT_ID_ENV, Answer, Linear
+from fledge.builtin.linear.issues import ISSUE_KIND
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Source, TriggerCheckError
 
-_SOURCE = Source(kind="linear.issue", label="Linear issue")
+_SOURCE = Source(kind=ISSUE_KIND, label="Linear issue")
 
 _TEAM = """
 query($team: String!) {
@@ -198,8 +199,8 @@ class LinearIssuesTrigger:
                 {"id": item_external_id, "since": since.isoformat(), "after": after},
                 Answer[_CommentsData],
             ).issue.comments
-            # The run's own steps comment as the same app, and those comments
-            # must not come back to the agent as a person's guidance.
+            # The run's own agents comment as the same app, and those comments
+            # must not come back to them as a person's guidance.
             comments += [
                 Comment(
                     external_id=comment.id,

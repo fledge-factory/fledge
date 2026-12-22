@@ -1,5 +1,5 @@
-"""Linear issues: steps that write back to the issue a run is working on."""
+"""Linear issues, as handles a session can be connected to."""
 
-from fledge.builtin.linear.steps import say
+from fledge.builtin.linear.issues import LinearIssue, issue
 
-__all__ = ["say"]
+__all__ = ["LinearIssue", "issue"]
