@@ -49,6 +49,8 @@ class CallOut(BaseModel):
     id: UUID
     branch: str = ""
     """Which branch of the run made the call. Empty unless `parallel` did."""
+    stage: str = ""
+    """The workflow's named stage the call was made in. Empty outside any."""
     position: int
     kind: CallKind
     name: str

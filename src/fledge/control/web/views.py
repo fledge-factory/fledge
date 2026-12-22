@@ -822,38 +822,68 @@ def _calls_list(
     oob: bool,
 ) -> Element:
     turns = {t.call.id: t for t in agent_turns(calls)}
-    rows = []
-    for call in calls:
-        turn = turns.get(call.id)
-        name: Node = (
-            call.name
-            if turn is None
-            else a(href=view.agent_href(turn.agent))[call.name]
-        )
-        rows.append(
-            li[
-                span(".mono.muted")[_call_ref(call)],
-                span(".mono.call-name")[name],
-                span(".call-status")[
-                    _pill(call.status) if turn is None else _badge(turn),
-                    " ",
-                    span(".mono.muted")[_duration(call.started_at, call.finished_at)],
-                    (
-                        [" ", span(".mono.call-cost")[_cost(costs[call.id])]]
-                        if call.id in costs
-                        else None
-                    ),
-                ],
-                (
-                    div(".call-result.mono")[_link_or_text(call.result)]
-                    if turn is None and call.result is not None
-                    else None
-                ),
-                div(".error")[call.error] if call.error else None,
-            ]
+    rows: list[Element] = []
+    for stage_name, stage_calls in _by_stage(calls):
+        if stage_name:
+            rows.append(
+                li(".call-stage")[
+                    span(".mono")[stage_name],
+                    _pill(_stage_status(stage_calls)),
+                ]
+            )
+        rows.extend(
+            _call_row(call, turns.get(call.id), view, costs) for call in stage_calls
         )
     return ol("#calls.calls", hx_swap_oob="true" if oob else False)[
         rows or li(".muted")["No calls yet."]
+    ]
+
+
+def _by_stage(calls: Sequence[CallOut]) -> list[tuple[str, list[CallOut]]]:
+    """Calls grouped by stage, in the order each stage first made a call."""
+    groups: dict[str, list[CallOut]] = {}
+    for call in calls:
+        groups.setdefault(call.stage, []).append(call)
+    return list(groups.items())
+
+
+def _stage_status(calls: Sequence[CallOut]) -> CallStatus:
+    statuses = {call.status for call in calls}
+    if "failed" in statuses:
+        return "failed"
+    if "running" in statuses:
+        return "running"
+    return "succeeded"
+
+
+def _call_row(
+    call: CallOut,
+    turn: AgentTurn | None,
+    view: _View,
+    costs: Mapping[UUID, Decimal | None],
+) -> Element:
+    name: Node = (
+        call.name if turn is None else a(href=view.agent_href(turn.agent))[call.name]
+    )
+    return li[
+        span(".mono.muted")[_call_ref(call)],
+        span(".mono.call-name")[name],
+        span(".call-status")[
+            _pill(call.status) if turn is None else _badge(turn),
+            " ",
+            span(".mono.muted")[_duration(call.started_at, call.finished_at)],
+            (
+                [" ", span(".mono.call-cost")[_cost(costs[call.id])]]
+                if call.id in costs
+                else None
+            ),
+        ],
+        (
+            div(".call-result.mono")[_link_or_text(call.result)]
+            if turn is None and call.result is not None
+            else None
+        ),
+        div(".error")[call.error] if call.error else None,
     ]
 
 

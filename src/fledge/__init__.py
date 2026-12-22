@@ -16,7 +16,7 @@ from fledge.checks import (
     wait,
 )
 from fledge.core import Repo, Run, Sandbox, Service, StepContext, WorkItem
-from fledge.engine import RunStopped, StepFailed, parallel, step, workflow
+from fledge.engine import RunStopped, StepFailed, parallel, stage, step, workflow
 from fledge.handles import Event, Handle
 from fledge.sessions import Session
 
@@ -45,6 +45,7 @@ __all__ = [
     "WorkItem",
     "check",
     "parallel",
+    "stage",
     "step",
     "until",
     "wait",

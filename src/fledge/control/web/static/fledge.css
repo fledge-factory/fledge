@@ -156,6 +156,7 @@ button.danger { background: var(--tint-red); }
 .calls li > * { grid-column: 2; }
 .calls li > :first-child { grid-column: 1; }
 .calls li.muted { display: block; }
+.calls li.call-stage { display: flex; justify-content: space-between; align-items: center; padding-top: 10px; font-weight: 600; }
 .call-name { overflow-wrap: break-word; }
 .call-status { font-size: 12.5px; }
 .call-result, .calls .error { font-size: 12.5px; overflow-wrap: anywhere; }

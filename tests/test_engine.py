@@ -478,6 +478,35 @@ def test_parallel_reports_the_pending_call_of_every_branch() -> None:
     ]
 
 
+def test_calls_are_tagged_with_the_stage_they_were_made_in() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        with engine.stage("build"):
+            double(0)
+            with engine.stage("test"):
+                engine.parallel(slow, quick)
+            double(1)
+        double(2)
+
+    run = Run(uuid4(), WORK)
+    journal: list[CallRow] = []
+    seen: list[tuple[str, str]] = []
+    for name in ["double", "slow", "quick", "double", "double"]:
+        outcome = engine.replay(flow, run, START, journal)
+        assert isinstance(outcome, Suspended)
+        seen.extend((c.name, c.stage) for c in outcome.calls if c.name == name)
+        finish(flow, run, journal, name, 0 if name == "double" else name)
+
+    assert seen == [
+        ("double", "build"),
+        ("slow", "test"),
+        ("quick", "test"),
+        ("double", "build"),
+        ("double", ""),
+    ]
+
+
 @pytest.mark.parametrize("order", [["slow", "quick"], ["quick", "slow"]])
 def test_parallel_returns_results_in_argument_order_whichever_finishes_first(
     order: list[str],

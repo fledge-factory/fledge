@@ -125,6 +125,8 @@ class PendingCall:
     not empty: `2.0/1.1` is branch 1 of the `parallel` at position 1 of branch
     0 of the `parallel` at position 2 of the workflow function.
     """
+    stage: str = ""
+    """The innermost `stage` the call was made in, or empty."""
 
 
 class _Suspend(BaseException):
@@ -173,6 +175,7 @@ class _Replay:
     branch: str = ""
     cursor: int = 0
     handles: Sequence[str] = ()
+    stage: str = ""
 
 
 _current: ContextVar[_Replay] = ContextVar("fledge_replay")
@@ -265,6 +268,7 @@ def record(  # noqa: PLR0913 - one argument per journal column
                 poll_interval,
                 state.handles,
                 state.branch,
+                state.stage,
             )
         ]
     )
@@ -326,6 +330,7 @@ def parallel(*branches: Callable[[], object]) -> tuple[object, ...]:
             state.clock,
             branch=f"{prefix}{position}.{index}",
             handles=state.handles,
+            stage=state.stage,
         )
         token = _current.set(child)
         try:
@@ -360,6 +365,19 @@ def answered_by(handles: Sequence[str]) -> Generator[None]:
         yield
     finally:
         state.handles = previous
+
+
+@contextmanager
+def stage(name: str) -> Generator[None]:
+    """Within the block, calls belong to the stage `name`, which the run page groups
+    them under. A nested stage replaces the outer one."""
+    state = _state()
+    previous = state.stage
+    state.stage = name
+    try:
+        yield
+    finally:
+        state.stage = previous
 
 
 def named(obj: Callable[..., object]) -> FunctionType | type:

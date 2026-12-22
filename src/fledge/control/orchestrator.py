@@ -202,6 +202,7 @@ class Orchestrator:
             args=call.args,
             token_hash=hash_token(token),
             branch=call.branch,
+            stage=call.stage,
         )
         env = {
             **self._secrets,
@@ -243,6 +244,7 @@ class Orchestrator:
                 function=call.function,
                 args=call.args,
                 branch=call.branch,
+                stage=call.stage,
             )
             await self._store.append_event(
                 run.id, "state", f"waiting on {call.name}", entry.id
