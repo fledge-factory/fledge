@@ -39,6 +39,70 @@ async def check_triggers(bindings: dict[str, TriggerBinding]) -> dict[str, str]:
     return load_errors
 
 
+RELOAD_ERROR_KEY = "workflows directory"
+
+
+class Reloader:
+    """Re-reads the workflows directory and switches to what it finds.
+
+    `triggers` and `load_errors` are the mappings the web app was built with;
+    they are updated in place so the pages follow a reload.
+    """
+
+    def __init__(  # noqa: PLR0913, PLR0917  # each argument is a distinct collaborator
+        self,
+        config: Settings,
+        store: Store,
+        poller: Poller,
+        triggers: dict[str, str],
+        load_errors: dict[str, str],
+        snapshot_hash: str,
+    ) -> None:
+        self._config = config
+        self._store = store
+        self._poller = poller
+        self._triggers = triggers
+        self._load_errors = load_errors
+        self._last_seen = snapshot_hash
+
+    async def run_forever(self) -> None:
+        while True:
+            await asyncio.sleep(self._config.poll_interval_seconds)
+            await self.reload_once()
+
+    async def reload_once(self) -> None:
+        try:
+            snapshot = await asyncio.to_thread(
+                read_snapshot, self._config.workflows_dir
+            )
+            if snapshot.hash == self._last_seen:
+                return
+            self._last_seen = snapshot.hash
+            workflows = await asyncio.to_thread(load_workflows, snapshot.files)
+            bindings = start_triggers(snapshot.hash, workflows)
+            load_errors = await check_triggers(bindings)
+            await self._store.save_snapshot(snapshot.hash, snapshot.files)
+        except Exception as err:
+            # The files are the user's own code and can fail in any way. The
+            # last working workflows keep running; the error is shown until a
+            # later version loads.
+            logger.exception("could not reload workflows from the changed files")
+            self._load_errors[RELOAD_ERROR_KEY] = f"{type(err).__name__}: {err}"
+            return
+        self._poller.set_triggers(bindings)
+        self._triggers.clear()
+        self._triggers.update(
+            {name: workflows[name].trigger.description for name in bindings}
+        )
+        self._load_errors.clear()
+        self._load_errors.update(load_errors)
+        logger.info(
+            "reloaded workflows %s (snapshot %s)",
+            ", ".join(sorted(bindings)),
+            snapshot.hash[:12],
+        )
+
+
 async def _serve(config: Settings, database_url: str, host: str, port: int) -> None:
     snapshot = read_snapshot(config.workflows_dir)
     workflows = load_workflows(snapshot.files)
@@ -52,11 +116,8 @@ async def _serve(config: Settings, database_url: str, host: str, port: int) -> N
     )
     async with Store(database_url) as store:
         await store.save_snapshot(snapshot.hash, snapshot.files)
-        app = create_app(
-            store,
-            {name: workflows[name].trigger.description for name in bindings},
-            load_errors,
-        )
+        descriptions = {name: workflows[name].trigger.description for name in bindings}
+        app = create_app(store, descriptions, load_errors)
         loader = SnapshotLoader(store)
         orchestrator = Orchestrator(
             store,
@@ -69,6 +130,9 @@ async def _serve(config: Settings, database_url: str, host: str, port: int) -> N
             loader.workflow,
         )
         poller = Poller(store, bindings, config)
+        reloader = Reloader(
+            config, store, poller, descriptions, load_errors, snapshot.hash
+        )
         server = uvicorn.Server(
             uvicorn.Config(app, host=host, port=port, log_config=None)
         )
@@ -79,6 +143,7 @@ async def _serve(config: Settings, database_url: str, host: str, port: int) -> N
             loops = [
                 group.create_task(orchestrator.run_forever()),
                 group.create_task(poller.run_forever()),
+                group.create_task(reloader.run_forever()),
             ]
             await server.serve()
             for loop in loops:

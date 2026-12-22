@@ -50,8 +50,11 @@ def tickets(run: Run) -> None:
 The function's name is the workflow's name. `run.work` is the ticket:
 `external_id`, `title`, `body`, `url` and `repo_url`.
 
-After editing a workflow, restart fledge (`docker compose restart fledge`).
-Runs already in progress finish on the code they started with.
+Fledge re-reads the workflows folder every `FLEDGE_POLL_INTERVAL_SECONDS`, so an
+added, changed or removed workflow takes effect without a restart. Runs already
+in progress finish on the code they started with. If the changed files fail to
+load, for example from a syntax error, fledge keeps running the last working
+workflows and shows the error on the workflows page until the files load.
 
 ## Agents
 

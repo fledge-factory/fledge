@@ -73,7 +73,7 @@ def tickets(run: Run) -> None:
     session.run(until=merged(pr), max_rounds=20)
 ```
 
-Edit it and run `docker compose restart fledge`. From here you can
+Edit it and fledge picks the change up within a poll interval. From here you can
 [add a reviewer agent or a test gate](https://fledge-factory.github.io/fledge/workflows),
 give the agent a database to work against, or merge low-risk changes without a
 person, as [`examples/jev_automerge.py`](examples/jev_automerge.py) does.
