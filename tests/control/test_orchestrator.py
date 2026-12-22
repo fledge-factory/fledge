@@ -123,6 +123,9 @@ class _Ticket:
         del session, since
         return []
 
+    def before_turn(self, session: Session) -> None:
+        del session
+
     def after_turn(self, session: Session) -> None:
         del session
 

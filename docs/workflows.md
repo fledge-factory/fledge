@@ -95,6 +95,36 @@ Several agents can work on one pull request. Each is given what the others
 wrote and not its own comments. Two sessions of the same agent in one run need
 different names: `agent.session(repo, name="security")`.
 
+A session that is connected to a pull request and not to its branch follows
+it as a reviewer does. Its checkout is moved to the pull request's head before
+each turn, and a push is a round of feedback like a comment is. This workflow
+has two agents review every pull request, each with its own instructions,
+until it is merged or closed:
+
+```python
+general = Agent("general", ClaudeCode())
+security = Agent("security", ClaudeCode())
+
+
+def review(agent: Agent, instructions: str, pr: PullRequest) -> None:
+    session = agent.session(pr.repo)
+    session.connect(pr)
+    session.prompt(instructions)
+    session.run(until=closed(pr), max_rounds=20)
+
+
+@workflow(trigger=GitHubPullRequests(repo="owner/name", checks="any"))
+def code_review(run: Run) -> None:
+    pr = checkout_pull_request(run.work)
+    parallel(
+        lambda: review(general, GENERAL, pr),
+        lambda: review(security, SECURITY, pr),
+    )
+```
+
+`parallel` runs each function as a branch of the run, with the steps of all
+branches running at the same time, and returns what the functions returned.
+
 To decide what each round does, loop over `session.feedback`:
 
 ```python

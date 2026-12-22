@@ -18,6 +18,7 @@ from fledge.builtin.github import (
     api,
     checkout_pull_request,
     checks_green,
+    closed,
     comment,
     each_push,
     mark_ready,
@@ -1573,25 +1574,100 @@ def test_a_connected_session_asks_the_agent_to_push_what_fledge_cannot(
     assert "merge" in push_prompt
 
 
-def test_a_session_connected_only_to_the_conversation_never_pushes(
-    tmp_path: Path,
+@pytest.mark.usefixtures("token")
+def test_a_session_connected_only_to_the_conversation_follows_pushes_and_never_pushes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     repo = Repo("https://github.com/acme/api", tmp_path, "fledge/abc", "trunk")
     pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+    github = FakeGitHub()
+    monkeypatch.setattr(api, "client", lambda token: github.client())
 
     @workflow(trigger=GitHubIssues("acme/api", "fledge"))
     def review(run: Run) -> None:
         session = implementer.session(repo, name="reviewer")
         session.connect(pr)
         session.prompt("Review it.")
+        session.run(until=closed(pr), max_rounds=3)
 
     run = Run(uuid4(), WORK)
-    outcome = engine.replay(review, run, SINCE, [])
-    assert isinstance(outcome, engine.Suspended)
-    assert outcome.call.args["session"] == "reviewer"
-    journal = [entry(run, outcome.call, {"message": "Fine.", "structured": None})]
+    old = "b" * 40
+    pushed: JsonValue = {
+        "kind": "feedback",
+        "items": [{"author": "github", "body": "new head", "handle": PR_KEY}],
+    }
+    results: list[JsonValue] = [
+        old,
+        {"message": "Fine.", "structured": None},
+        pushed,
+        SHA,
+        {"message": "Still fine.", "structured": None},
+        {"kind": "passed"},
+    ]
+    journal: list[CallRow] = []
+    calls: list[PendingCall] = []
+    polled: list[JsonValue] = []
+    for result in results:
+        outcome = engine.replay(review, run, SINCE, journal)
+        assert isinstance(outcome, engine.Suspended)
+        call = outcome.call
+        if call.poll is not None:
+            polled.append(call.poll(SINCE, ignore_merge, ignore_pull_request))
+        calls.append(call)
+        journal.append(entry(run, call, result))
 
+    # The checkout is moved to the pull request's head before each turn, and
+    # nothing is pushed after one.
     assert engine.replay(review, run, SINCE, journal) == engine.Succeeded()
+    assert [c.name for c in calls] == [
+        "checkout_head",
+        "implementer",
+        "closed",
+        "checkout_head",
+        "implementer",
+        "closed",
+    ]
+    assert calls[1].args["session"] == "reviewer"
+    # The session last looked at `old`, and the fake's head is SHA: a push.
+    # Once its checkout is at SHA there is nothing new.
+    assert polled == [
+        {
+            "kind": "feedback",
+            "items": [
+                {
+                    "author": "github",
+                    "body": (
+                        "New commits were pushed to the pull request. Its head "
+                        f"is now {SHA}, and was {old} when you last looked. The "
+                        f"checkout is at the new head. `git diff {old} {SHA}` "
+                        "shows what changed."
+                    ),
+                    "handle": PR_KEY,
+                    "sender": None,
+                }
+            ],
+        },
+        None,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("github", "seen", "reported"),
+    [
+        pytest.param(FakeGitHub(), None, False, id="before-the-first-turn"),
+        pytest.param(FakeGitHub(), SHA, False, id="same-head"),
+        pytest.param(FakeGitHub(), "b" * 40, True, id="new-head"),
+        pytest.param(
+            FakeGitHub(state="closed", merged_at=AFTER), "b" * 40, False, id="merged"
+        ),
+    ],
+)
+def test_a_pull_request_reports_a_head_the_session_has_not_seen(
+    repo: Repo, github: FakeGitHub, seen: str | None, *, reported: bool
+) -> None:
+    items = pulls.pushed_since(github.client(), pull_request(repo), seen)
+
+    assert [item.author for item in items] == (["github"] if reported else [])
 
 
 def test_open_pull_request_without_draft_does_not_ask_for_one(tmp_path: Path) -> None:
@@ -1799,6 +1875,22 @@ def test_checkout_head_refuses_to_discard_uncommitted_work(
 
     with pytest.raises(RuntimeError, match="uncommitted changes"):
         pulls.checkout_head.execute(FakeContext(tmp_path), {"pr": pr_json(repo)})
+
+
+@pytest.mark.usefixtures("token")
+def test_checkout_head_discards_uncommitted_work_when_told_to(
+    monkeypatch: pytest.MonkeyPatch, repo: Repo, tmp_path: Path
+) -> None:
+    git(repo.path, "push", "origin", "HEAD:refs/pull/5/head")
+    head = git(repo.path, "rev-parse", "HEAD")
+    make_dirty(repo)
+    use_fake_github(monkeypatch, FakeGitHub())
+    ctx = FakeContext(tmp_path)
+
+    result = pulls.checkout_head.execute(ctx, {"pr": pr_json(repo), "discard": True})
+
+    assert result == head
+    assert "discarding uncommitted changes" in "\n".join(ctx.logs)
 
 
 @pytest.mark.usefixtures("token")

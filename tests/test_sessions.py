@@ -88,6 +88,9 @@ class FakeHandle:
         del session, since
         return self.said
 
+    def before_turn(self, session: Session) -> None:
+        del session
+
     def after_turn(self, session: Session) -> None:
         acted(self.key, f"after a turn of {session.agent.name}")
 
@@ -402,9 +405,9 @@ def test_a_turn_is_given_the_tools_of_the_sessions_handles() -> None:
         session.connect(pull)
         session.prompt("one pull request")
 
-    _, calls = drive(flow, [turn("ok"), turn("ok")])
+    _, calls = drive(flow, [turn("ok"), "c" * 40, turn("ok")])
 
-    alone, connected = calls
+    alone, _, connected = calls
     assert alone.args["tools"] == []
     [tool] = TypeAdapter(list[Tool]).validate_python(connected.args["tools"])
     assert (tool.name, tool.handle) == ("comment", PULL)
