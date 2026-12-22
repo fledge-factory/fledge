@@ -5,12 +5,13 @@ them one with a mock transport; the steps and waits around them build the
 real client with api.client from GITHUB_TOKEN.
 """
 
+import fcntl
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, overload
 
 import httpx
 from pydantic import BaseModel, Field, TypeAdapter
@@ -31,6 +32,9 @@ from fledge.checks import (
 from fledge.core import PullRequestState, Repo, StepContext, WorkItem
 from fledge.engine import RunStopped, step
 from fledge.git import clone, git
+from fledge.handles import work_item_key
+from fledge.sessions import Session
+from fledge.tools import Tool, ToolResult, bind
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +52,10 @@ interval, so a run moves on soon after CI finishes; `merged`, which makes more
 requests per poll and waits on people, keeps the control plane's interval."""
 
 LOG_TAIL_LINES = 50
+
+PULL_REQUEST_KIND = "github.pull_request"
+"""The source kind of the pull requests trigger, and the prefix of a pull
+request's handle key."""
 
 _FAILED_CONCLUSIONS = frozenset(
     {"failure", "timed_out", "cancelled", "action_required", "startup_failure"}
@@ -69,10 +77,96 @@ mutation($id: ID!) {
 
 @dataclass(frozen=True)
 class PullRequest:
+    """A pull request, and a handle a session can be connected to."""
+
     repo: Repo
     number: int
     url: str
     """The pull request's page on GitHub."""
+
+    @property
+    def key(self) -> str:
+        # The same key the pull requests trigger's work item has, so comments
+        # that trigger polls reach a session connected to this pull request.
+        return work_item_key(PULL_REQUEST_KIND, str(self.number))
+
+    @property
+    def branch(self) -> "Branch":
+        """The handle of the pull request's head branch, for a session whose
+        commits belong on it."""
+        return Branch(self.repo)
+
+    def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
+        with api.client(api.token()) as client:
+            return [
+                *pushed_since(client, self, session.seen.get(self.key)),
+                *said(client, self, since),
+            ]
+
+    def before_turn(self, session: Session) -> None:
+        # A session that pushes to the branch has the head already: it is what
+        # the session committed, and moving its checkout could discard work.
+        if self.branch in session.handles:
+            return
+        # Nothing this session leaves uncommitted is pushed anywhere, and
+        # another session reviewing in the same checkout may be mid-turn.
+        head = checkout_head(self, discard=True)
+        if head is not None:
+            session.seen[self.key] = head
+
+    def after_turn(self, session: Session) -> None:
+        """Nothing: reading and answering a pull request does not push to it."""
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        return [
+            bind(
+                comment_tool,
+                handle=self.key,
+                name="comment",
+                description=(
+                    f"Post a comment in the conversation of pull request "
+                    f"#{self.number} ({self.url}). Use it to answer reviews "
+                    "and comments made there, and to tell the people following "
+                    "the pull request something. Nothing else you write is "
+                    "posted."
+                ),
+                pr=self,
+                agent=session.name,
+            )
+        ]
+
+
+@dataclass(frozen=True)
+class Branch:
+    """A branch on origin that a session's commits are pushed to after each turn.
+
+    `open_pull_request` connects it to the session that opened the pull
+    request. A session that works on a pull request it did not open connects
+    `pr.branch` itself.
+    """
+
+    repo: Repo
+
+    @property
+    def key(self) -> str:
+        return f"github.branch:{self.repo.url}:{self.repo.branch}"
+
+    def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
+        del session, since
+        return []
+
+    def before_turn(self, session: Session) -> None:
+        """Nothing: the session's own commits are what the branch gets."""
+
+    def after_turn(self, session: Session) -> None:
+        # Fledge pushes what needs no judgement. The agent is asked only when
+        # there is uncommitted work or origin has commits to merge.
+        if push_commits(self.repo) == "needs_agent":
+            _push(session.agent, self.repo, session.name)
+
+    def tools(self, session: Session) -> Sequence[Tool]:
+        del session
+        return []
 
 
 class _Head(BaseModel):
@@ -265,6 +359,38 @@ def check_pushed(repo: Repo, token: str) -> None:
         )
 
 
+PushOutcome = Literal["unchanged", "pushed", "needs_agent"]
+
+
+def push_fast_forward(repo: Repo, token: str) -> PushOutcome:
+    """Push the branch's new commits when that needs no judgement.
+
+    "needs_agent" means there is uncommitted work, or origin has commits the
+    local branch lacks, and an agent has to commit or merge first.
+    """
+    if git(repo.path, "status", "--porcelain"):
+        return "needs_agent"
+    ref = f"refs/heads/{repo.branch}"
+    local = git(repo.path, "rev-parse", "HEAD")
+    remote = git(repo.path, "ls-remote", "origin", ref, token=token)
+    if remote:
+        remote_sha = remote.split()[0]
+        if remote_sha == local:
+            return "unchanged"
+        git(repo.path, "fetch", "origin", ref, token=token)
+        if git(repo.path, "rev-list", "--count", f"{local}..{remote_sha}") != "0":
+            return "needs_agent"
+    git(repo.path, "push", "origin", f"HEAD:{ref}", token=token)
+    return "pushed"
+
+
+@step
+def push_commits(ctx: StepContext, repo: Repo) -> PushOutcome:
+    outcome = push_fast_forward(repo, api.token())
+    ctx.log(f"{repo.branch}: {outcome}")
+    return outcome
+
+
 def find_pull_request(client: httpx.Client, repo: Repo) -> PullRequest:
     """The one open pull request from the repository's working branch."""
     owner, name = _github_repo(repo.url)
@@ -297,17 +423,47 @@ def verify_pushed(ctx: StepContext, repo: Repo) -> None:
     ctx.log(f"verified {repo.branch} is pushed")
 
 
-def open_pull_request(agent: Agent, repo: Repo, *, draft: bool = False) -> PullRequest:
-    """Have the agent push its branch and open a pull request, then find it."""
+@overload
+def open_pull_request(
+    agent: Agent, repo: Repo, *, draft: bool = False
+) -> PullRequest: ...
+
+
+@overload
+def open_pull_request(agent: Session, *, draft: bool = False) -> PullRequest: ...
+
+
+def open_pull_request(
+    agent: Agent | Session, repo: Repo | None = None, *, draft: bool = False
+) -> PullRequest:
+    """Have the agent push its branch and open a pull request, then find it.
+
+    Given a session, the agent and the repository are the session's, and the
+    session is connected to the pull request's branch: its later commits are
+    pushed after each turn.
+    """
     ticket_url = engine.current_run().work.url
+    if isinstance(agent, Session):
+        session = agent
+        prompt = _open_prompt(session.repo, ticket_url, draft=draft)
+        session.agent.turn(prompt, session.repo, None, (), session=session.name)
+        pr = verify_opened(session.repo)
+        session.connect(pr.branch)
+        return pr
+    if repo is None:
+        raise TypeError("open_pull_request needs the repository the agent worked in")
     agent.prompt(_open_prompt(repo, ticket_url, draft=draft), repo)
     return verify_opened(repo)
 
 
 def push(agent: Agent, pr: PullRequest) -> None:
     """Have the agent merge in the remote branch and push, then verify it did."""
-    agent.prompt(_push_prompt(pr.repo), pr.repo)
-    verify_pushed(pr.repo)
+    _push(agent, pr.repo, agent.name)
+
+
+def _push(agent: Agent, repo: Repo, session: str) -> None:
+    agent.turn(_push_prompt(repo), repo, None, (), session=session)
+    verify_pushed(repo)
 
 
 def _pull_request(client: httpx.Client, pr: PullRequest) -> _PullRequest:
@@ -392,15 +548,43 @@ def _comment_marker(key: str | None) -> str:
 _FLEDGE_MARKER = re.compile(r"<!-- fledge(?::[\w.-]+)? -->")
 
 
+# An agent's comments name the agent, so that other agents on the pull request
+# receive them and the agent itself does not.
+_AGENT_MARKER = re.compile(r"\n*<!-- fledge-agent:([\w.-]+) -->")
+
+
+def _written_by(body: str) -> tuple[str | None, str]:
+    """The agent that wrote a comment, if one did, and the comment without its mark."""
+    found = _AGENT_MARKER.search(body)
+    if found is None:
+        return None, body
+    return found.group(1), _AGENT_MARKER.sub("", body)
+
+
 def post_comment(
-    client: httpx.Client, pr: PullRequest, body: str, key: str | None
+    client: httpx.Client,
+    pr: PullRequest,
+    body: str,
+    key: str | None,
+    agent: str | None = None,
 ) -> None:
     owner, name = _github_repo(pr.repo.url)
     issues = f"/repos/{owner}/{name}/issues"
     if key is not None and not _COMMENT_KEY.fullmatch(key):
         raise ValueError(f"key must be letters, digits, '.', '_' or '-', got {key!r}")
-    marker = _comment_marker(key)
-    marked = f"{body}\n\n{marker}"
+    if agent is not None and not _COMMENT_KEY.fullmatch(agent):
+        raise ValueError(
+            f"an agent that comments must be named with letters, digits, '.', "
+            f"'_' or '-', got {agent!r}"
+        )
+    if key is None and agent is not None:
+        marker = f"<!-- fledge-agent:{agent} -->"
+        marked = f"{body}\n\n{marker}"
+    else:
+        marker = _comment_marker(key)
+        marked = f"{body}\n\n{marker}"
+        if agent is not None:
+            marked += f"\n<!-- fledge-agent:{agent} -->"
     if key is None:
         response = client.post(f"{issues}/{pr.number}/comments", json={"body": marked})
         response.raise_for_status()
@@ -426,16 +610,32 @@ def post_comment(
 
 @step
 def comment(
-    ctx: StepContext, pr: PullRequest, body: str, key: str | None = None
+    ctx: StepContext,
+    pr: PullRequest,
+    body: str,
+    key: str | None = None,
+    agent: str | None = None,
 ) -> None:
     """Comment on the pull request.
 
     With a `key`, later calls with the same key edit that comment instead of
-    posting another, across runs as well as within one.
+    posting another, across runs as well as within one. With `agent`, the
+    name of the agent whose words these are, other agents receive the comment
+    as feedback and that agent does not.
     """
     with api.client(api.token()) as client:
-        post_comment(client, pr, body, key)
+        post_comment(client, pr, body, key, agent)
     ctx.log(f"commented on {pr.url}")
+
+
+def comment_tool(pr: PullRequest, agent: str, body: str) -> ToolResult:
+    """The pull request's `comment` tool. It runs in the control plane.
+
+    `agent` is the name of the session that was given the tool.
+    """
+    with api.client(api.token()) as client:
+        post_comment(client, pr, body, None, agent)
+    return ToolResult(f"commented on {pr.url}")
 
 
 def merge_pull_request(
@@ -679,10 +879,63 @@ def _review_feedback(
     return found
 
 
+def pushed_since(
+    client: httpx.Client, pr: PullRequest, seen: str | None
+) -> list[FeedbackItem]:
+    """The pull request's new head, if it is not the commit `seen`.
+
+    Nothing while `seen` is None: a session that has not had a turn has not
+    looked at any commit yet.
+    """
+    if seen is None:
+        return []
+    state = _pull_request(client, pr)
+    head = state.head.sha
+    if head == seen or state.state == "closed":
+        return []
+    body = (
+        f"New commits were pushed to the pull request. Its head is now {head}, "
+        f"and was {seen} when you last looked. The checkout is at the new "
+        f"head. `git diff {seen} {head}` shows what changed."
+    )
+    return [FeedbackItem("github", body, pr.key)]
+
+
+def said(client: httpx.Client, pr: PullRequest, since: datetime) -> list[FeedbackItem]:
+    """What people and Fledge's agents wrote on the pull request after `since`."""
+    items: list[FeedbackItem] = []
+    for _, user, body in sorted(
+        _review_feedback(client, pr, since), key=lambda entry: entry[0]
+    ):
+        agent, text = _written_by(body)
+        # The agent's mark is read before the account's type: when Fledge
+        # posts as a GitHub App its agents' comments come from a bot account.
+        if agent is not None:
+            items.append(FeedbackItem(agent, text, pr.key, agent))
+        elif user.type != "Bot" and not _FLEDGE_MARKER.search(body):
+            items.append(FeedbackItem(user.login, body, pr.key))
+    return items
+
+
+def closed_verdict(
+    client: httpx.Client,
+    pr: PullRequest,
+    record_merge: Callable[[datetime], None],
+    *,
+    record_pull_request: Callable[[str, PullRequestState], None],
+) -> Verdict:
+    """What `closed` reports. Calls `record_merge` with when it merged."""
+    state = _pull_request(client, pr)
+    record_pull_request(pr.url, state.summary)
+    if state.merged_at is not None:
+        record_merge(state.merged_at)
+        return Passed()
+    return Passed() if state.state == "closed" else Pending()
+
+
 def review_verdict(
     client: httpx.Client,
     pr: PullRequest,
-    since: datetime,
     record_merge: Callable[[datetime], None],
     *,
     record_pull_request: Callable[[str, PullRequestState], None],
@@ -695,15 +948,7 @@ def review_verdict(
         return Passed()
     if state.state == "closed":
         return Stopped()
-    human = sorted(
-        (
-            (at, user.login, body)
-            for at, user, body in _review_feedback(client, pr, since)
-            if user.type != "Bot" and not _FLEDGE_MARKER.search(body)
-        ),
-        key=lambda found: found[0],
-    )
-    items = [FeedbackItem(login, body) for _, login, body in human]
+    items: list[FeedbackItem] = []
     if state.mergeable is False:
         items.append(_conflict_feedback(pr))
     items += _ci(client, pr, state.head.sha).failures
@@ -759,8 +1004,14 @@ def checked_out_commit(ctx: StepContext, pr: PullRequest) -> str:
 
 
 @step
-def checkout_head(ctx: StepContext, pr: PullRequest) -> str | None:
-    """Move the checkout to the pull request's head; None once it is merged."""
+def checkout_head(
+    ctx: StepContext, pr: PullRequest, *, discard: bool = False
+) -> str | None:
+    """Move the checkout to the pull request's head; None once it is merged.
+
+    Uncommitted changes stop it, unless `discard` says they
+    are no one's work to keep.
+    """
     token = api.token()
     with api.client(token) as client:
         state = _pull_request(client, pr)
@@ -768,12 +1019,18 @@ def checkout_head(ctx: StepContext, pr: PullRequest) -> str | None:
         ctx.log(f"{pr.url} is merged")
         return None
     status = git(pr.repo.path, "status", "--porcelain")
-    if status:
+    if status and discard:
+        ctx.log(f"discarding uncommitted changes in {pr.repo.path}:\n{status}")
+    elif status:
         raise RuntimeError(
             f"the working tree of {pr.repo.path} has uncommitted changes:\n{status}"
         )
-    git(pr.repo.path, "fetch", "origin", f"refs/pull/{pr.number}/head", token=token)
-    git(pr.repo.path, "reset", "--hard", "FETCH_HEAD")
+    # Sessions that work in one checkout at the same time each move it before
+    # their turn, and git refuses a second fetch or reset while one runs.
+    with (pr.repo.path.parent / f".{pr.repo.path.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        git(pr.repo.path, "fetch", "origin", f"refs/pull/{pr.number}/head", token=token)
+        git(pr.repo.path, "reset", "--hard", "FETCH_HEAD")
     sha = git(pr.repo.path, "rev-parse", "HEAD")
     ctx.log(f"checked out {pr.url} at {sha}")
     return sha
@@ -805,13 +1062,26 @@ def checks_green(ctx: WaitContext, pr: PullRequest) -> Verdict:
 
 
 @wait
+def closed(ctx: WaitContext, pr: PullRequest) -> Verdict:
+    """Passes when the pull request is merged or closed. For a session that
+    reviews a pull request it does not own."""
+    with api.client(api.token()) as client:
+        return closed_verdict(
+            client,
+            pr,
+            ctx.record_merge,
+            record_pull_request=ctx.record_pull_request,
+        )
+
+
+@wait
 def merged(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request is merged; feedback for reviews and failures."""
+    """Passes when the pull request is merged; feedback for failing checks and
+    conflicts. Reviews and comments reach a session connected to the pull request."""
     with api.client(api.token()) as client:
         return review_verdict(
             client,
             pr,
-            ctx.since,
             ctx.record_merge,
             record_pull_request=ctx.record_pull_request,
         )

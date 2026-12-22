@@ -21,7 +21,7 @@ from fledge.checks import (
     Verdict,
     WaitContext,
     check,
-    guidance_verdict,
+    inbox_verdict,
     render_feedback,
     until,
     wait,
@@ -39,6 +39,7 @@ from fledge.engine import (
     step,
     workflow,
 )
+from fledge.handles import Event
 from fledge.harnesses import Usage
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
@@ -115,7 +116,7 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         del message
 
-    def claim_guidance(self) -> list[str]:
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
         return []
 
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
@@ -275,7 +276,12 @@ def test_a_check_is_a_container_call_with_its_arguments(tmp_path: Path) -> None:
 
 
 def feedback_from(body: str) -> JsonValue:
-    return {"kind": "feedback", "items": [{"author": "file_exists", "body": body}]}
+    return {
+        "kind": "feedback",
+        "items": [
+            {"author": "file_exists", "body": body, "handle": None, "sender": None}
+        ],
+    }
 
 
 def test_within_runs_the_check_with_another_sandbox() -> None:
@@ -330,7 +336,9 @@ def test_a_wait_polls_none_while_pending_and_json_once_settled(
     verdict.write_text("feedback")
     assert call.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": START.isoformat()}],
+        "items": [
+            {"author": "12", "body": START.isoformat(), "handle": None, "sender": None}
+        ],
     }
 
 
@@ -359,7 +367,14 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     first_result = first.poll(START, ignore_merge, ignore_pull_request)
     assert first_result == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": finished_at(0).isoformat()}],
+        "items": [
+            {
+                "author": "12",
+                "body": finished_at(0).isoformat(),
+                "handle": None,
+                "sender": None,
+            }
+        ],
     }
     journal.append(entry(run, first, first_result))
 
@@ -373,7 +388,14 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     assert second.poll is not None
     assert second.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
-        "items": [{"author": "12", "body": finished_at(1).isoformat()}],
+        "items": [
+            {
+                "author": "12",
+                "body": finished_at(1).isoformat(),
+                "handle": None,
+                "sender": None,
+            }
+        ],
     }
 
 
@@ -386,14 +408,27 @@ def test_guidance_recorded_for_a_wait_arrives_as_feedback(tmp_path: Path) -> Non
         received.clear()
         received.extend(until(file_verdict(tmp_path / "v"), max_rounds=1))
 
-    outcome, _ = drive(flow, [guidance_verdict(["use tabs", "add a test"]), PASSED])
+    outcome, _ = drive(
+        flow,
+        [
+            inbox_verdict(
+                [
+                    Event("web", "w1", "ann", "use tabs"),
+                    Event("linear.issue:1", "c1", "bob", "add a test"),
+                ]
+            ),
+            PASSED,
+        ],
+    )
 
     assert outcome == Succeeded()
     assert received == [
         Feedback(
             [
-                FeedbackItem("a person overseeing this work", "use tabs"),
-                FeedbackItem("a person overseeing this work", "add a test"),
+                FeedbackItem("a person overseeing this work", "use tabs", "web"),
+                FeedbackItem(
+                    "a person overseeing this work", "add a test", "linear.issue:1"
+                ),
             ]
         )
     ]

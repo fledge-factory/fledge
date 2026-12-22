@@ -16,6 +16,7 @@ from pydantic import JsonValue
 
 from fledge import engine
 from fledge.core import PullRequestState, WorkItem
+from fledge.handles import Event
 from fledge.harnesses import Usage
 from fledge.wire import (
     API_URL_ENV,
@@ -25,11 +26,14 @@ from fledge.wire import (
     WORKSPACE_PATH,
     EventIn,
     EventsIn,
-    GuidanceClaim,
+    InboxClaim,
+    InboxClaimIn,
     MergedIn,
     PullRequestIn,
     StepResult,
     StepRunContext,
+    ToolCallIn,
+    ToolCallOut,
     UsageIn,
 )
 from fledge.workflows import load_workflows
@@ -80,9 +84,10 @@ class ControlPlane:
         body = EventsIn(events=[EventIn(kind=kind, message=message)])
         self._request("POST", "/events", body.model_dump(mode="json"))
 
-    def claim_guidance(self) -> list[str]:
-        response = self._request("POST", "/guidance/claim")
-        return GuidanceClaim.model_validate(response.json()).bodies
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        body = InboxClaimIn(handles=list(handles))
+        response = self._request("POST", "/inbox/claim", body.model_dump())
+        return InboxClaim.model_validate(response.json()).events
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         body = UsageIn(
@@ -101,6 +106,12 @@ class ControlPlane:
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
         body = PullRequestIn(url=url, state=state)
         self._request("POST", "/pull-requests", body.model_dump(mode="json"))
+
+    def call_tool(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallOut:
+        """Ask the control plane to run one of the tools this step's turn was given."""
+        body = ToolCallIn(name=name, arguments=arguments)
+        response = self._request("POST", "/tools/call", body.model_dump(mode="json"))
+        return ToolCallOut.model_validate(response.json())
 
     def report(self, result: StepResult) -> None:
         self._request("POST", "/result", result.model_dump(mode="json"))
@@ -144,8 +155,8 @@ class ExecutorContext:
     def agent_event(self, message: str) -> None:
         self.control_plane.post_event("agent", message)
 
-    def claim_guidance(self) -> list[str]:
-        return self.control_plane.claim_guidance()
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        return self.control_plane.claim_inbox(handles)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)

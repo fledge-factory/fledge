@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import JsonValue, TypeAdapter
 
-from fledge import engine
+from fledge import engine, toolcall
 from fledge.agents import Agent, Review, run_turn
 from fledge.builtin.triggers import GitHubIssues
 from fledge.checks import Feedback, FeedbackItem, until
@@ -23,7 +23,10 @@ from fledge.engine import (
     Workflow,
     workflow,
 )
+from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
+from fledge.tools import Tool
+from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 WORK = WorkItem(
@@ -88,7 +91,10 @@ def agent_json(
     return {
         "name": name,
         "harness_type": "test_agents:FakeHarness",
-        "harness": {"structured": structured, "fails_on_turn": fails_on_turn},
+        "harness": {
+            "structured": structured,
+            "fails_on_turn": fails_on_turn,
+        },
     }
 
 
@@ -105,8 +111,15 @@ implementer = Agent("implementer", FakeHarness(), sandbox=sandbox)
 reviewer = Agent("reviewer", FakeHarness())
 
 
-def turn_output(message: str, structured: JsonValue = None) -> JsonValue:
+def turn_output(
+    message: str,
+    structured: JsonValue = None,
+) -> dict[str, JsonValue]:
     return {"message": message, "structured": structured}
+
+
+def comment(body: str, handle: str = "web") -> Event:
+    return Event(handle, body, "ann", body)
 
 
 def finished_at(position: int) -> datetime:
@@ -169,6 +182,9 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "prompt": "do it",
         "repo": REPO_JSON,
         "schema": None,
+        "handles": [],
+        "session": "implementer",
+        "tools": [],
     }
 
 
@@ -260,7 +276,8 @@ def test_approves_maps_comments_to_feedback_and_approval_to_passed() -> None:
 @dataclass
 class FakeContext:
     workspace: Path
-    pending_guidance: list[list[str]] = field(default_factory=list)
+    pending_inbox: list[list[Event]] = field(default_factory=list)
+    claims: list[list[str]] = field(default_factory=list)
     work: WorkItem = WORK
     run_id: UUID = field(default_factory=uuid4)
     logs: list[str] = field(default_factory=list)
@@ -282,8 +299,9 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.agent_events.append(message)
 
-    def claim_guidance(self) -> list[str]:
-        return self.pending_guidance.pop(0) if self.pending_guidance else []
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        self.claims.append(list(handles))
+        return self.pending_inbox.pop(0) if self.pending_inbox else []
 
 
 def turn_args(
@@ -302,6 +320,9 @@ def turn_args(
             "base": "main",
         },
         "schema": schema,
+        "handles": [],
+        "session": "dev",
+        "tools": [],
     }
 
 
@@ -333,15 +354,24 @@ def test_run_turn_starts_a_session_and_resumes_it_next_time(ctx: FakeContext) ->
 def test_run_turn_delivers_guidance_as_more_turns_in_the_session(
     ctx: FakeContext,
 ) -> None:
-    ctx.pending_guidance = [["use tabs", "add a test"], ["and docs"], [], ["later"]]
+    issue = "linear.issue:1"
+    ctx.pending_inbox = [
+        [comment("use tabs"), comment("add a test", issue)],
+        [comment("and docs")],
+        [],
+        [comment("later")],
+    ]
+    args = turn_args(ctx.workspace, "start")
+    args["handles"] = [issue]
 
-    result = run_turn.execute(ctx, turn_args(ctx.workspace, "start"))
+    result = run_turn.execute(ctx, args)
 
     assert result == turn_output("done 3")
+    assert ctx.claims == [[issue]] * 3
     assert [t.session_id for t in TURNS] == [None, "session-1", "session-2"]
     assert "Message 1:\nuse tabs\n\nMessage 2:\nadd a test" in TURNS[1].prompt
     assert "Message 1:\nand docs" in TURNS[2].prompt
-    assert ctx.pending_guidance == [["later"]]
+    assert ctx.pending_inbox == [[comment("later")]]
 
 
 def test_run_turn_gives_the_harness_the_schema_and_returns_its_answer(
@@ -364,7 +394,7 @@ def test_run_turn_fails_without_a_structured_result(ctx: FakeContext) -> None:
 
 
 def test_run_turn_records_the_usage_of_every_turn(ctx: FakeContext) -> None:
-    ctx.pending_guidance = [["use tabs"]]
+    ctx.pending_inbox = [[comment("use tabs")]]
 
     run_turn.execute(ctx, turn_args(ctx.workspace, "start"))
 
@@ -374,7 +404,7 @@ def test_run_turn_records_the_usage_of_every_turn(ctx: FakeContext) -> None:
 def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
     ctx: FakeContext,
 ) -> None:
-    ctx.pending_guidance = [["use tabs"]]
+    ctx.pending_inbox = [[comment("use tabs")]]
     args = turn_args(ctx.workspace, "start")
     args["agent"] = agent_json("dev", fails_on_turn=2)
 
@@ -382,3 +412,30 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
         run_turn.execute(ctx, args)
 
     assert ctx.usages == [("dev", usage_of(1))]
+
+
+def tool_json(name: str, handle: str) -> JsonValue:
+    tool = Tool(name, f"The {name} tool.", {"type": "object"}, handle, "x:y", {})
+    return TypeAdapter(Tool).dump_python(tool, mode="json")
+
+
+def test_run_turn_tells_the_agent_its_tools_commands_in_every_turn(
+    monkeypatch: pytest.MonkeyPatch, ctx: FakeContext
+) -> None:
+    monkeypatch.setenv(API_URL_ENV, "http://control-plane")
+    monkeypatch.setenv(STEP_RUN_ID_ENV, str(uuid4()))
+    monkeypatch.setenv(STEP_TOKEN_ENV, "step-credential")
+    ctx.pending_inbox = [[comment("add tests")]]
+    args = turn_args(ctx.workspace, "start") | {
+        "tools": [tool_json("comment", "github.pull_request:5")],
+    }
+
+    output = run_turn.execute(ctx, args)
+
+    state_dir = ctx.workspace / "agents" / "dev" / "state"
+    command = f"{toolcall.command_path()} tool {state_dir} comment"
+    assert [command in turn.prompt for turn in TURNS] == [True, True]
+    assert TURNS[0].prompt.startswith("start\n\n")
+    assert output == turn_output("done 2")
+    # The step's credential does not stay in the workspace after the step.
+    assert not (state_dir / "fledge_toolcall.json").exists()

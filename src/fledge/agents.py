@@ -1,12 +1,13 @@
 """Agents: a harness with a sandbox and a session that lasts the run."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import overload
 
 from pydantic import JsonValue, PydanticSchemaGenerationError, TypeAdapter
 
-from fledge import engine
+from fledge import engine, toolcall
 from fledge.checks import (
     Check,
     Feedback,
@@ -18,7 +19,10 @@ from fledge.checks import (
 from fledge.core import NO_SANDBOX, Repo, Sandbox, StepContext
 from fledge.engine import step
 from fledge.git import prepare_agent_git
+from fledge.handles import Event
 from fledge.harnesses import Harness, Turn
+from fledge.sessions import Session
+from fledge.tools import Tool
 
 
 @dataclass(frozen=True)
@@ -95,17 +99,44 @@ class Agent:
         model) the value of that type it finished with.
         """
         text = render_feedback(prompt) if isinstance(prompt, Feedback) else prompt
-        output = run_turn.call_as(
-            self.name,
-            self.sandbox,
-            self._ref(),
-            text,
-            repo,
-            None if returns is None else TypeAdapter(returns).json_schema(),
-        )
+        schema = None if returns is None else TypeAdapter(returns).json_schema()
+        output = self.turn(text, repo, schema, (), session=self.name)
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
+
+    def turn(  # noqa: PLR0913 - one argument per thing a turn is given
+        self,
+        prompt: str,
+        repo: Repo,
+        schema: dict[str, JsonValue] | None,
+        handles: Sequence[str],
+        *,
+        session: str,
+        tools: Sequence[Tool] = (),
+    ) -> TurnOutput:
+        """Run the agent in `repo` until it yields, as the session named
+        `session` and connected to `handles` does, with their `tools`.
+        `schema` is the JSON Schema of its final answer, if any."""
+        return run_turn.call_as(
+            self.name,
+            self.sandbox,
+            self._ref(),
+            prompt,
+            repo,
+            schema,
+            handles=list(handles),
+            session=session,
+            tools=list(tools),
+        )
+
+    def session(self, repo: Repo, *, name: str | None = None) -> Session:
+        """The agent at work in `repo`, to connect to the places it answers on.
+
+        `name` defaults to the agent's name. A second session of the same
+        agent in a run needs its own, or the two share one conversation.
+        """
+        return Session(self, repo, name or self.name, engine.clock())
 
     def approves(self, prompt: str, repo: Repo) -> Check:
         """A check that passes when the agent approves, with its comments as feedback."""
@@ -126,9 +157,10 @@ class _Approval:
         return Feedback([FeedbackItem(self.agent.name, c) for c in review.comments])
 
 
-def _guidance_prompt(bodies: list[str]) -> str:
+def _inbox_prompt(events: list[Event]) -> str:
     messages = "\n\n".join(
-        f"Message {number}:\n{body}" for number, body in enumerate(bodies, start=1)
+        f"Message {number}:\n{event.body}"
+        for number, event in enumerate(events, start=1)
     )
     return (
         "A person overseeing this work sent the following guidance. "
@@ -137,43 +169,57 @@ def _guidance_prompt(bodies: list[str]) -> str:
 
 
 @step
-def run_turn(
+def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     ctx: StepContext,
     agent: AgentRef,
     prompt: str,
     repo: Repo,
     schema: dict[str, JsonValue] | None,
+    *,
+    handles: list[str],
+    session: str,
+    tools: list[Tool],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
     `schema` is the JSON Schema its final answer must satisfy, if any.
+    `session` names the conversation the turn continues, `handles` are the
+    keys of the handles that session is connected to, and `tools` what those
+    handles let the agent do. The agent is told the command that calls each
+    one, so a harness needs no support for tools. The control plane runs a
+    tool only if it is among the `tools` recorded for this step.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
     if not isinstance(harness, Harness):
         raise TypeError(f"{agent.harness_type} is not a harness")
     # Outside every repository, so an agent's session never ends up in a commit.
-    home = ctx.workspace / "agents" / agent.name
+    home = ctx.workspace / "agents" / session
     state_dir = home / "state"
     state_dir.mkdir(parents=True, exist_ok=True)
     session_file = home / "session"
     session_id = session_file.read_text() if session_file.exists() else None
     prepare_agent_git()
-    while True:
-        turn = harness.run_turn(
-            Turn(prompt, repo.path, state_dir, session_id, schema), ctx.agent_event
-        )
-        session_id = turn.session_id
-        session_file.write_text(session_id)
-        # Recorded turn by turn, so that what earlier turns consumed is kept
-        # if a later one fails the step.
-        if turn.usage is not None:
-            ctx.record_usage(agent.name, turn.usage)
-        guidance = ctx.claim_guidance()
-        if not guidance:
-            break
-        ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
-        prompt = _guidance_prompt(guidance)
+    commands = f"\n\n{toolcall.offer(state_dir, tools)}" if tools else ""
+    try:
+        while True:
+            turn = harness.run_turn(
+                Turn(prompt + commands, repo.path, state_dir, session_id, schema),
+                ctx.agent_event,
+            )
+            session_id = turn.session_id
+            session_file.write_text(session_id)
+            # Recorded turn by turn, so that what earlier turns consumed is
+            # kept if a later one fails the step.
+            if turn.usage is not None:
+                ctx.record_usage(agent.name, turn.usage)
+            guidance = ctx.claim_inbox(handles)
+            if not guidance:
+                break
+            ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
+            prompt = _inbox_prompt(guidance)
+    finally:
+        toolcall.withdraw(state_dir)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
     return TurnOutput(turn.final_message, turn.structured)

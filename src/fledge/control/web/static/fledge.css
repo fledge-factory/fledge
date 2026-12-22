@@ -59,7 +59,7 @@ p.error:empty { display: none; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 700; text-decoration: none; }
 main { padding-block: 24px 40px; }
 
-/* Run page: agents, the chosen agent's thread, then calls, guidance and events.
+/* Run page: agents, the chosen agent's thread, then calls, inbox and events.
    Columns wrap on narrow screens rather than squeezing the thread. */
 .run-grid { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; margin-top: 20px; }
 .agents-pane { flex: 1 1 190px; min-width: 0; }

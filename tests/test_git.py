@@ -1,5 +1,6 @@
 import subprocess
-from dataclasses import dataclass, field
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -8,6 +9,7 @@ import pytest
 
 from fledge.core import PullRequestState, WorkItem
 from fledge.git import GitError, clone_repo
+from fledge.handles import Event
 from fledge.harnesses import Usage
 
 GITHUB_CREDENTIAL = "ghp_test_credential"
@@ -71,7 +73,6 @@ class FakeContext:
         )
     )
     run_id: UUID = field(default_factory=uuid4)
-    pending_guidance: list[list[str]] = field(default_factory=list)
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
 
@@ -81,8 +82,8 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.agent_events.append(message)
 
-    def claim_guidance(self) -> list[str]:
-        return self.pending_guidance.pop(0) if self.pending_guidance else []
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        return []
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
@@ -92,6 +93,28 @@ class FakeContext:
 
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
         del url, state
+
+
+@pytest.mark.parametrize(
+    ("ref", "prefix"),
+    [("ENG-123", "fledge/eng-123-"), ("acme/api#142", "fledge/acme-api-142-")],
+)
+def test_clone_repo_names_the_branch_after_the_work_items_ref(
+    origin: Path, workspace: Path, ref: str, prefix: str
+) -> None:
+    ctx = FakeContext(workspace)
+    ctx.work = replace(ctx.work, ref=ref)
+
+    result = clone_repo.execute(ctx, {"url": str(origin)})
+
+    branch = prefix + ctx.run_id.hex[:8]
+    assert result == {
+        "url": str(origin),
+        "path": str(workspace / "repos" / "origin"),
+        "branch": branch,
+        "base": "main",
+    }
+    assert git(workspace / "repos" / "origin", "branch", "--show-current") == branch
 
 
 @pytest.mark.parametrize("with_token", [True, False])

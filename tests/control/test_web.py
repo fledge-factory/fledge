@@ -13,9 +13,15 @@ from fledge.agents import Review, run_turn
 from fledge.control.store import CallRow, RunRow, Store, WorkflowRef, hash_token
 from fledge.control.web.app import create_app
 from fledge.core import WorkItem
+from fledge.handles import Event
 from fledge.triggers import Source
 
 pytestmark = pytest.mark.anyio
+
+
+def web_event(body: str, external_id: str, author: str = "web") -> Event:
+    return Event("web", external_id, author, body)
+
 
 UNTRUSTED_TITLE = "<script>alert(1)</script>"
 SNAPSHOT_FILES = {"ticket_to_pr.py": "# workflow source"}
@@ -134,9 +140,9 @@ async def test_get_run_includes_steps_and_guidance(
     run = await make_run(store)
     step, _ = await make_step(store, run)
     await store.finish_call(step.id, "succeeded", {"branch": "fledge/1"})
-    await store.add_guidance(run.id, "web", "web", "first")
-    await store.claim_guidance(run.id)
-    await store.add_guidance(run.id, "trigger", "alice", "second", external_id="c1")
+    await store.add_to_inbox(run.id, web_event("first", "w1"))
+    await store.claim_inbox(run.id, [])
+    await store.add_to_inbox(run.id, Event("github.issue:1", "c1", "alice", "second"))
 
     response = await client.get(f"/api/runs/{run.id}")
     assert response.status_code == 200
@@ -148,7 +154,7 @@ async def test_get_run_includes_steps_and_guidance(
     assert step_out["status"] == "succeeded"
     assert step_out["result"] == {"branch": "fledge/1"}
     assert "token_hash" not in step_out
-    assert [(g["body"], g["delivered"]) for g in body["guidance"]] == [
+    assert [(g["body"], g["delivered"]) for g in body["inbox"]] == [
         ("first", True),
         ("second", False),
     ]
@@ -208,7 +214,7 @@ async def test_guidance_cannot_be_sent_from_the_web_or_api(
     run = await make_run(store)
     response = await client.post(path.format(id=run.id), data={"body": "use tabs"})
     assert response.status_code == 404
-    assert await store.list_guidance(run.id) == []
+    assert await store.list_inbox(run.id) == []
     page = (await client.get(f"/runs/{run.id}")).text
     assert "Comments on the issue reach the agents as guidance." in page
     assert "guidance-form" not in page
@@ -219,7 +225,7 @@ async def test_guidance_cannot_be_sent_from_the_web_or_api(
     [
         ("GET", "", None),
         ("POST", "/events", {"events": []}),
-        ("POST", "/guidance/claim", None),
+        ("POST", "/inbox/claim", {"handles": []}),
         ("POST", "/result", {"status": "succeeded"}),
         ("POST", "/usage", TURN_USAGE),
         ("POST", "/merged", {"at": "2026-11-01T12:00:00Z"}),
@@ -239,7 +245,7 @@ async def test_internal_routes_require_the_step_token(
     method, suffix, payload = route
     run = await make_run(store)
     step, _ = await make_step(store, run)
-    await store.add_guidance(run.id, "web", "web", "pending")
+    await store.add_to_inbox(run.id, web_event("pending", "w1"))
     response = await client.request(
         method, f"/internal/step-runs/{step.id}{suffix}", json=payload, headers=headers
     )
@@ -247,7 +253,7 @@ async def test_internal_routes_require_the_step_token(
     refreshed = await store.get_call(step.id)
     assert refreshed is not None
     assert refreshed.status == "running"
-    [guidance] = await store.list_guidance(run.id)
+    [guidance] = await store.list_inbox(run.id)
     assert guidance.delivered_at is None
     assert await store.list_usage(run.id) == []
     assert (await store.get_run(run.id)) == run
@@ -337,16 +343,32 @@ async def test_internal_guidance_is_claimed_once(
 ) -> None:
     run = await make_run(store)
     step, token = await make_step(store, run)
-    await store.add_guidance(run.id, "web", "web", "first")
-    await store.add_guidance(run.id, "web", "web", "second")
-    url = f"/internal/step-runs/{step.id}/guidance/claim"
+    await store.add_to_inbox(run.id, web_event("first", "w1"))
+    await store.add_to_inbox(run.id, Event("linear.issue:1", "c1", "ann", "second"))
+    url = f"/internal/step-runs/{step.id}/inbox/claim"
+    claim = {"handles": ["linear.issue:1"]}
 
-    response = await client.post(url, headers=bearer(token))
+    response = await client.post(url, json=claim, headers=bearer(token))
     assert response.status_code == 200
-    assert response.json() == {"bodies": ["first", "second"]}
+    assert response.json() == {
+        "events": [
+            {
+                "handle": "web",
+                "external_id": "w1",
+                "author": "web",
+                "body": "first",
+            },
+            {
+                "handle": "linear.issue:1",
+                "external_id": "c1",
+                "author": "ann",
+                "body": "second",
+            },
+        ]
+    }
 
-    response = await client.post(url, headers=bearer(token))
-    assert response.json() == {"bodies": []}
+    response = await client.post(url, json=claim, headers=bearer(token))
+    assert response.json() == {"events": []}
 
 
 @pytest.mark.parametrize(
@@ -485,7 +507,7 @@ async def test_run_page_renders_calls_and_guidance(
     for index, result in enumerate(results):
         step, _ = await make_step(store, run, index, f"call_{index}")
         await store.finish_call(step.id, "succeeded", result)
-    await store.add_guidance(run.id, "web", "web", "<b>bold</b>")
+    await store.add_to_inbox(run.id, web_event("<b>bold</b>", "w1"))
 
     response = await client.get(f"/runs/{run.id}")
     assert response.status_code == 200
@@ -883,3 +905,31 @@ async def test_workflows_that_failed_to_load_are_shown(store: Store) -> None:
     assert "Failed to load" in html
     assert "ConnectionError: 301" in html
     assert errors == {"review": "ConnectionError: 301"}
+
+
+async def test_a_call_made_in_a_branch_is_listed_with_its_branch(
+    client: httpx.AsyncClient, store: Store
+) -> None:
+    run = await make_run(store)
+    await make_step(store, run, 0, "checkout")
+    for index, name in enumerate(["general", "security"]):
+        await store.create_call(
+            run.id,
+            0,
+            kind="step",
+            name=name,
+            function=f"fledge.steps:{name}",
+            args={},
+            branch=f"1.{index}",
+        )
+
+    body = (await client.get(f"/api/runs/{run.id}")).json()
+    assert [(c["name"], c["branch"], c["position"]) for c in body["calls"]] == [
+        ("checkout", "", 0),
+        ("general", "1.0", 0),
+        ("security", "1.1", 0),
+    ]
+
+    html = (await client.get(f"/runs/{run.id}")).text
+    for ref in ["#0", "#1.0/0", "#1.1/0"]:
+        assert f'<span class="mono muted">{ref}</span>' in html

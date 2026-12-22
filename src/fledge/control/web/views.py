@@ -64,7 +64,7 @@ from fledge.control.web import run_metrics
 from fledge.control.web.schemas import (
     CallOut,
     EventOut,
-    GuidanceOut,
+    InboxItemOut,
     PullRequestOut,
     RunDetail,
     RunOut,
@@ -237,6 +237,11 @@ def _duration(start: datetime | None, end: datetime | None) -> str:
 
 def _cost(cost_usd: Decimal | None) -> str:
     return "\N{EM DASH}" if cost_usd is None else f"${cost_usd:.2f}"
+
+
+def _call_ref(call: CallOut) -> str:
+    """`#3` for a call of the workflow function, `#1.0/3` for one in a branch."""
+    return f"#{call.branch}/{call.position}" if call.branch else f"#{call.position}"
 
 
 def _pill(status: RunStatus | CallStatus) -> Element:
@@ -712,7 +717,7 @@ def _agent_list(turns: Sequence[AgentTurn], view: _View, *, oob: bool) -> Elemen
                 span(".agent-calls.muted")[
                     own[0].harness,
                     " · ",
-                    ", ".join(f"#{t.call.position}" for t in own),
+                    ", ".join(_call_ref(t.call) for t in own),
                 ],
             ]
         ]
@@ -740,7 +745,7 @@ def _turn_outcome(turn: AgentTurn, *, oob: bool) -> Element:
     call = turn.call
     content: list[Node] = []
     if call.status == "running":
-        content.append(p(".muted.working")[f"Call #{call.position} is running"])
+        content.append(p(".muted.working")[f"Call {_call_ref(call)} is running"])
     if call.error:
         content.append(p(".error")[call.error])
     if turn.output is not None:
@@ -773,7 +778,7 @@ def _turn_block(turn: AgentTurn, events: Sequence[EventOut], *, open_: bool) -> 
     call = turn.call
     return details(f"#call-{call.id}.turn", open=open_)[
         summary[
-            span(".mono")[f"Call #{call.position}"],
+            span(".mono")[f"Call {_call_ref(call)}"],
             _turn_meta(turn, oob=False),
         ],
         div(".prompt")[span(".label")["Prompt"], turn.prompt],
@@ -827,7 +832,7 @@ def _calls_list(
         )
         rows.append(
             li[
-                span(".mono.muted")[f"#{call.position}"],
+                span(".mono.muted")[_call_ref(call)],
                 span(".mono.call-name")[name],
                 span(".call-status")[
                     _pill(call.status) if turn is None else _badge(turn),
@@ -852,15 +857,15 @@ def _calls_list(
     ]
 
 
-def _guidance_list(guidance: Sequence[GuidanceOut], *, oob: bool) -> Element:
+def _inbox_list(guidance: Sequence[InboxItemOut], *, oob: bool) -> Element:
     if not guidance:
-        return p("#guidance.muted", hx_swap_oob="true" if oob else False)[
+        return p("#inbox.muted", hx_swap_oob="true" if oob else False)[
             "Comments on the issue reach the agents as guidance."
         ]
-    return ul("#guidance", hx_swap_oob="true" if oob else False)[
+    return ul("#inbox", hx_swap_oob="true" if oob else False)[
         (
             li[
-                span(".mono.muted")[f"{item.author}/{item.source}"],
+                span(".mono.muted")[f"{item.author}/{item.handle}"],
                 " ",
                 item.body,
                 " ",
@@ -935,8 +940,8 @@ def run_page(
                         ],
                     ],
                     section[
-                        h2["Guidance"],
-                        div(".card")[_guidance_list(detail.guidance, oob=False)],
+                        h2["Inbox"],
+                        div(".card")[_inbox_list(detail.inbox, oob=False)],
                     ],
                     section[
                         h2["Events"],
@@ -988,7 +993,7 @@ def run_live(  # noqa: PLR0913 - one argument per thing the poll carries
         _calls_list(
             detail.calls, view, run_metrics.call_costs(metrics.usage), oob=True
         ),
-        _guidance_list(detail.guidance, oob=True),
+        _inbox_list(detail.inbox, oob=True),
         div(hx_swap_oob="beforeend:#events")[_event_lines(events)],
         updates,
     ]

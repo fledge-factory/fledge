@@ -105,7 +105,11 @@ def clone_repo(ctx: StepContext, url: str) -> Repo:
     path = clone(ctx.workspace, url)
     base = git(path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     base = base.removeprefix("origin/")
-    branch = f"fledge/{ctx.run_id.hex[:8]}"
+    # Issue trackers link a pull request to its ticket by finding the ticket's
+    # ref in the branch name, so the ref goes in when the work item has one.
+    slug = re.sub(r"[^a-z0-9]+", "-", (ctx.work.ref or "").lower()).strip("-")
+    short = ctx.run_id.hex[:8]
+    branch = f"fledge/{slug}-{short}" if slug else f"fledge/{short}"
     git(path, "switch", "--create", branch)
     ctx.log(f"cloned {url} into {path} on {branch}, based on {base}")
     return Repo(url, path, branch, base)

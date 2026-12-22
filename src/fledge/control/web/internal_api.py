@@ -1,23 +1,36 @@
 """The internal API for step containers. The contract is in fledge.wire."""
 
+import asyncio
 import hmac
+import json
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
+from pydantic import TypeAdapter
 
+from fledge import tools
 from fledge.control.store import CallRow, Store, hash_token
 from fledge.harnesses import Usage
 from fledge.wire import (
     EventsIn,
-    GuidanceClaim,
+    InboxClaim,
+    InboxClaimIn,
     MergedIn,
     PullRequestIn,
     StepResult,
     StepRunContext,
+    ToolCallIn,
+    ToolCallOut,
     UsageIn,
 )
+from fledge.workflows import load_workflows
+
+logger = logging.getLogger(__name__)
+
+_TOOLS: TypeAdapter[list[tools.Tool]] = TypeAdapter(list[tools.Tool])
 
 
 def _step_run_auth(store: Store) -> Callable[..., Awaitable[CallRow]]:
@@ -76,12 +89,13 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
             call_id=step_run.id,
         )
 
-    @router.post("/guidance/claim")
-    async def claim_guidance(
+    @router.post("/inbox/claim")
+    async def claim_inbox(
         step_run: Annotated[CallRow, Depends(authorized_step_run)],
-    ) -> GuidanceClaim:
-        claimed = await store.claim_guidance(step_run.run_id)
-        return GuidanceClaim(bodies=[guidance.body for guidance in claimed])
+        body: InboxClaimIn,
+    ) -> InboxClaim:
+        claimed = await store.claim_inbox(step_run.run_id, body.handles)
+        return InboxClaim(events=[guidance.event for guidance in claimed])
 
     @router.post("/usage", status_code=status.HTTP_204_NO_CONTENT)
     async def record_usage(
@@ -108,6 +122,45 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
         body: PullRequestIn,
     ) -> None:
         await store.record_pull_request(step_run.run_id, body.url, body.state)
+
+    @router.post("/tools/call")
+    async def call_tool(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)], body: ToolCallIn
+    ) -> ToolCallOut:
+        """Run one of the tools the step was called with, and record the call."""
+        call = f"{body.name} {json.dumps(body.arguments)}"
+
+        async def record(outcome: str) -> None:
+            await store.append_event(
+                step_run.run_id, "tool", f"{call} {outcome}", call_id=step_run.id
+            )
+
+        # The step's recorded arguments say which tools its turn was given;
+        # nothing the container sends can add to them.
+        given = _TOOLS.validate_python(step_run.args.get("tools", []))
+        tool = next((tool for tool in given if tool.name == body.name), None)
+        if tool is None:
+            await record("refused: this step was not given a tool of that name")
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                f"this step was not given a tool named {body.name!r}",
+            )
+        run = await store.get_run(step_run.run_id)
+        if run is None:
+            raise RuntimeError(f"step run {step_run.id} has no run")
+        # A tool's function may be defined in the run's workflow files.
+        load_workflows(await store.get_snapshot_files(run.snapshot_hash))
+        try:
+            result = await asyncio.to_thread(tools.run, tool, body.arguments)
+        except Exception as err:
+            # A tool is integration code that can fail in any way. The agent
+            # is told why, so that it can correct the call or do without.
+            logger.exception("tool %s failed in step run %s", body.name, step_run.id)
+            error = f"{type(err).__name__}: {err}"
+            await record(f"failed: {error}")
+            return ToolCallOut(text=error, is_error=True)
+        await record(f"succeeded: {result.text}")
+        return ToolCallOut(text=result.text)
 
     @router.post("/result", status_code=status.HTTP_204_NO_CONTENT)
     async def report_result(

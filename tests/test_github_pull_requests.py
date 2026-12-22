@@ -1,15 +1,17 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 import pytest
 
-from fledge.builtin.github.pulls import Checks
+from fledge.builtin.github.pulls import Checks, PullRequest
 from fledge.builtin.triggers import GitHubPullRequests
 from fledge.builtin.triggers.github import GitHubPullRequestsTrigger
-from fledge.core import WorkItem
-from fledge.triggers import Comment, Source, Trigger, TriggerCheckError
+from fledge.core import Repo, WorkItem
+from fledge.handles import work_item_key
+from fledge.triggers import Source, Trigger, TriggerCheckError
 
 Handler = Callable[[httpx.Request], httpx.Response]
 SHA = "a" * 40
@@ -146,24 +148,13 @@ def test_poll_raises_what_graphql_reports() -> None:
         make_trigger(handler).poll()
 
 
-def test_poll_guidance_reads_the_pull_request_conversation() -> None:
+def test_the_conversation_is_not_guidance_because_checks_report_it() -> None:
     since = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
-    seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        comment = {
-            "id": 2,
-            "body": "looks risky",
-            "user": {"login": "alice", "type": "User"},
-            "created_at": "2026-01-01T13:00:00Z",
-        }
-        return httpx.Response(200, json=[comment])
+        raise AssertionError(f"unexpected request to {request.url}")
 
-    comments = make_trigger(handler).poll_guidance("5", since)
-
-    assert comments == [Comment(external_id="2", author="alice", body="looks risky")]
-    assert seen[0].url.path == "/repos/acme/widgets/issues/5/comments"
+    assert make_trigger(handler).poll_guidance("5", since) == []
 
 
 def access(pulls: int = 200, push: int = 200) -> Handler:
@@ -194,3 +185,11 @@ def test_check_passes_when_the_token_can_read_and_push() -> None:
 def test_check_names_the_missing_access(handler: Handler, message: str) -> None:
     with pytest.raises(TriggerCheckError, match=message):
         make_trigger(handler).check()
+
+
+def test_a_pull_request_handle_has_the_key_of_the_triggers_work_item() -> None:
+    source = GitHubPullRequests(repo="acme/api").source
+    repo = Repo("https://github.com/acme/api", Path("/w/repos/api"), "fix", "main")
+    pr = PullRequest(repo, 5, "https://github.com/acme/api/pull/5")
+
+    assert pr.key == work_item_key(source.kind, "5")

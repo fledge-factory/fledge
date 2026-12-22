@@ -10,14 +10,12 @@ per work item and calls steps, agents and checks.
 
 ```python
 # workflows/tickets.py
-from fledge import Agent, Run, until, workflow
+from fledge import Agent, Run, workflow
 from fledge.builtin.github import (
     checks_green,
-    comment,
     mark_ready,
     merged,
     open_pull_request,
-    push,
 )
 from fledge.builtin.harnesses import ClaudeCode
 from fledge.builtin.triggers import GitHubIssues
@@ -38,18 +36,15 @@ implementer = Agent("implementer", ClaudeCode())
 @workflow(trigger=GitHubIssues(repo="owner/name", label="fledge"))
 def tickets(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
-    implementer.prompt(IMPLEMENT.format(work=run.work), repo)
+    session = implementer.session(repo)
+    session.prompt(IMPLEMENT.format(work=run.work))
 
-    pr = open_pull_request(implementer, repo, draft=True)
-    for feedback in until(checks_green(pr), max_rounds=5):
-        implementer.prompt(feedback, repo)
-        push(implementer, pr)
+    pr = open_pull_request(session, draft=True)
+    session.connect(pr)
+    session.run(until=checks_green(pr), max_rounds=5)
     mark_ready(pr)
 
-    for feedback in until(merged(pr), max_rounds=20):
-        reply = implementer.prompt(feedback, repo)
-        push(implementer, pr)
-        comment(pr, reply)
+    session.run(until=merged(pr), max_rounds=20)
 ```
 
 The function's name is the workflow's name. `run.work` is the ticket:
@@ -71,6 +66,73 @@ reviewer = Agent("reviewer", Codex())
 and returns its final message. An agent keeps one session for the whole run,
 so each prompt continues where the last one left off. Give each agent in a
 workflow its own name.
+
+### Sessions
+
+`agent.session(repo)` is the agent at work in one repository. Connect it to a
+pull request and the agent is given the reviews and comments made there, and
+a tool to comment on it with:
+
+```python
+session = implementer.session(repo)
+session.prompt(IMPLEMENT.format(work=run.work))
+
+pr = open_pull_request(session, draft=True)
+session.connect(pr)
+session.run(until=merged(pr), max_rounds=20)
+```
+
+`session.run(until=check, max_rounds=n)` prompts the agent with each round of
+feedback until the check passes. A round is the check's own feedback, such as
+failing CI, together with what was said on the connected pull request.
+
+`open_pull_request(session)` also connects the session to the pull request's
+branch, so the agent's commits are pushed after each turn. A session that
+works on a pull request it did not open connects the branch itself with
+`session.connect(pr.branch)`.
+
+Several agents can work on one pull request. Each is given what the others
+wrote and not its own comments. Two sessions of the same agent in one run need
+different names: `agent.session(repo, name="security")`.
+
+A session that is connected to a pull request and not to its branch follows
+it as a reviewer does. Its checkout is moved to the pull request's head before
+each turn, and a push is a round of feedback like a comment is. This workflow
+has two agents review every pull request, each with its own instructions,
+until it is merged or closed:
+
+```python
+general = Agent("general", ClaudeCode())
+security = Agent("security", ClaudeCode())
+
+
+def review(agent: Agent, instructions: str, pr: PullRequest) -> None:
+    session = agent.session(pr.repo)
+    session.connect(pr)
+    session.prompt(instructions)
+    session.run(until=closed(pr), max_rounds=20)
+
+
+@workflow(trigger=GitHubPullRequests(repo="owner/name", checks="any"))
+def code_review(run: Run) -> None:
+    pr = checkout_pull_request(run.work)
+    parallel(
+        lambda: review(general, GENERAL, pr),
+        lambda: review(security, SECURITY, pr),
+    )
+```
+
+`parallel` runs each function as a branch of the run, with the steps of all
+branches running at the same time, and returns what the functions returned.
+
+To decide what each round does, loop over `session.feedback`:
+
+```python
+for attempt, feedback in enumerate(session.feedback(until=check, max_rounds=5)):
+    if attempt == 0:
+        ...  # triage first
+    session.prompt(feedback)
+```
 
 To use Codex, add `CODEX_API_KEY` to `.env` and to
 [`FLEDGE_STEP_SECRETS`](reference.md#settings), or `CODEX_AUTH_JSON` to use
@@ -99,10 +161,12 @@ if not triage.actionable:
 it passes. The loop body usually hands the feedback to an agent:
 
 ```python
-for feedback in until(checks_green(pr), max_rounds=5):
+for feedback in until(command(["uv", "run", "pytest"], repo), max_rounds=3):
     implementer.prompt(feedback, repo)
-    push(implementer, pr)
 ```
+
+`session.run` and `session.feedback` are the same gate for a session, with
+what was said on its connected handles added to each round.
 
 If the check still has feedback after `max_rounds` rounds, `until` raises
 `RoundsExhausted` and the run fails. Catch it to carry on instead:
@@ -122,11 +186,13 @@ except RoundsExhausted:
 | `agent.approves(prompt, repo)` | The agent approves. | The agent's comments. |
 | `command(argv, repo)` | The command exits 0 in the repository. | The end of its output. |
 | `checks_green(pr)` | CI on the pull request's head commit is green and the branch has no conflicts with its base. | Failing checks, with the end of the job log for GitHub Actions, and conflicts with the base. |
-| `merged(pr)` | The pull request is merged. | New reviews and comments, and failing checks. |
+| `merged(pr)` | The pull request is merged. | Failing checks and conflicts with the base. |
+| `closed(pr)` | The pull request is merged or closed. | None. |
 
-`command` is in `fledge.builtin.checks`. `checks_green` and `merged` are in
-`fledge.builtin.github`. Closing the pull request without merging cancels a run
-waiting on either of them.
+`command` is in `fledge.builtin.checks`. `checks_green`, `merged` and `closed`
+are in `fledge.builtin.github`. Closing the pull request without merging
+cancels a run waiting on `checks_green` or `merged`. Reviews and comments are
+not a check's feedback: they reach a session connected to the pull request.
 
 A test gate and an agent review before the pull request is opened:
 
@@ -143,7 +209,7 @@ for feedback in until(reviewer.approves(REVIEW, repo), max_rounds=3):
 | Call | What it does |
 | --- | --- |
 | `clone_repo(url)` | Clones the repository and creates the run's branch, `fledge/<run id prefix>`. Returns a `Repo`. |
-| `open_pull_request(agent, repo, draft=False)` | Has the agent commit, push and open a pull request. Returns a `PullRequest`. |
+| `open_pull_request(agent, repo, draft=False)` or `open_pull_request(session, draft=False)` | Has the agent commit, push and open a pull request. Returns a `PullRequest`. With a session, the session is connected to `pr.branch`, so the agent's later commits are pushed after each turn. |
 | `push(agent, pr)` | Has the agent merge in anything new on the remote branch, commit and push. |
 | `mark_ready(pr)` | Takes a draft pull request out of draft. |
 | `checkout_pull_request(work)` | Clones the repository and checks out the head of a pull request found by `GitHubPullRequests`. Returns a `PullRequest`. |
@@ -198,15 +264,13 @@ to merged:
 
 ```python
 @workflow(
-    trigger=GitHubPullRequests(
-        repo="owner/name", label="dependencies", checks="any"
-    )
+    trigger=GitHubPullRequests(repo="owner/name", label="dependencies", checks="any")
 )
 def upgrades(run: Run) -> None:
     pr = checkout_pull_request(run.work)
-    for feedback in until(checks_green(pr), max_rounds=5):
-        implementer.prompt(feedback, pr.repo)
-        push(implementer, pr)
+    session = implementer.session(pr.repo)
+    session.connect(pr.branch)
+    session.run(until=checks_green(pr), max_rounds=5)
     merge(pr)
 ```
 

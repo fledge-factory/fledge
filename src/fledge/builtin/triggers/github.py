@@ -7,7 +7,10 @@ import httpx
 from pydantic import BaseModel, Field, TypeAdapter
 
 from fledge.builtin.github import api
-from fledge.builtin.github.pulls import Checks, pull_request_number
+from fledge.builtin.github.pulls import (
+    PULL_REQUEST_KIND,
+    Checks,
+)
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Source, TriggerCheckError
 
@@ -80,7 +83,7 @@ class _OpenPullRequests(BaseModel):
 _ISSUES = TypeAdapter(list[_Issue])
 _COMMENTS = TypeAdapter(list[api.IssueComment])
 _SOURCE = Source(kind="github.issue", label="GitHub issue")
-_PULL_REQUEST_SOURCE = Source(kind="github.pull_request", label="GitHub pull request")
+_PULL_REQUEST_SOURCE = Source(kind=PULL_REQUEST_KIND, label="GitHub pull request")
 
 # One request covers a page of pull requests with their CI state, where the
 # REST API needs several requests per pull request.
@@ -372,9 +375,12 @@ class GitHubPullRequestsTrigger:
                 after = page.page_info.end_cursor
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
-        number = pull_request_number(item_external_id)
-        with self._client() as client:
-            return _human_comments(client, self._repo, number, since)
+        # The checks on a pull request report its conversation to each agent
+        # waiting on it. InboxItem goes to one agent only, so reporting the
+        # conversation here as well would deliver a comment twice to one
+        # agent and not at all to another.
+        del item_external_id, since
+        return []
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ from fledge.control.settings import Settings
 from fledge.control.snapshots import TriggerBinding
 from fledge.control.store import Store, WorkflowRef
 from fledge.core import WorkItem
+from fledge.handles import Event
 from fledge.triggers import Comment, Source
 
 pytestmark = pytest.mark.anyio
@@ -29,7 +30,7 @@ def work_item(external_id: str) -> WorkItem:
 class FakeTrigger:
     items: list[WorkItem] = field(default_factory=list)
     comments: dict[str, list[Comment]] = field(default_factory=dict)
-    guidance_calls: list[tuple[str, datetime]] = field(default_factory=list)
+    inbox_calls: list[tuple[str, datetime]] = field(default_factory=list)
 
     def check(self) -> None:
         pass
@@ -38,7 +39,7 @@ class FakeTrigger:
         return self.items
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
-        self.guidance_calls.append((item_external_id, since))
+        self.inbox_calls.append((item_external_id, since))
         return self.comments.get(item_external_id, [])
 
 
@@ -51,6 +52,7 @@ CONFIG = Settings(image="fledge:test", api_url="http://fledge:8000", docker_netw
 
 
 SNAPSHOT_HASH = "snapshot-under-test"
+HANDLE = "test.issue:1"
 
 
 def bind(name: str, trigger: FakeTrigger) -> dict[str, TriggerBinding]:
@@ -97,12 +99,12 @@ async def test_comments_on_active_runs_become_guidance_once(store: Store) -> Non
     await poller.poll_once()
     await poller.poll_once()
 
-    guidance = await store.list_guidance(run.id)
-    assert [(g.source, g.external_id, g.author, g.body) for g in guidance] == [
-        ("trigger", "c1", "ann", "use the v2 API"),
-        ("trigger", "c2", "bob", "and add a test"),
+    guidance = await store.list_inbox(run.id)
+    assert [g.event for g in guidance] == [
+        Event(HANDLE, "c1", "ann", "use the v2 API"),
+        Event(HANDLE, "c2", "bob", "and add a test"),
     ]
-    assert trigger.guidance_calls[-1] == ("1", run.created_at)
+    assert trigger.inbox_calls[-1] == ("1", run.created_at)
 
 
 async def test_finished_runs_are_not_polled_for_guidance(store: Store) -> None:
@@ -115,7 +117,7 @@ async def test_finished_runs_are_not_polled_for_guidance(store: Store) -> None:
 
     await poller.poll_once()
 
-    assert trigger.guidance_calls == [("1", run.created_at)]
+    assert trigger.inbox_calls == [("1", run.created_at)]
 
 
 async def test_one_failing_trigger_does_not_block_another(

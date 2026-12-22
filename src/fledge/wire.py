@@ -3,11 +3,12 @@
 Routes, all under the bearer token in STEP_TOKEN_ENV:
     GET  /internal/step-runs/{id}                  returns StepRunContext
     POST /internal/step-runs/{id}/events           body EventsIn
-    POST /internal/step-runs/{id}/guidance/claim   returns GuidanceClaim
+    POST /internal/step-runs/{id}/inbox/claim   body InboxClaimIn, returns InboxClaim
     POST /internal/step-runs/{id}/result           body StepResult
     POST /internal/step-runs/{id}/usage            body UsageIn
     POST /internal/step-runs/{id}/merged           body MergedIn
     POST /internal/step-runs/{id}/pull-requests    body PullRequestIn
+    POST /internal/step-runs/{id}/tools/call       body ToolCallIn, returns ToolCallOut
 """
 
 from decimal import Decimal
@@ -17,6 +18,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, JsonValue
 
 from fledge.core import PullRequestState, WorkItem
+from fledge.handles import Event
 
 API_URL_ENV = "FLEDGE_API_URL"
 STEP_RUN_ID_ENV = "FLEDGE_STEP_RUN_ID"
@@ -48,8 +50,13 @@ class EventsIn(BaseModel):
     events: list[EventIn]
 
 
-class GuidanceClaim(BaseModel):
-    bodies: list[str]
+class InboxClaimIn(BaseModel):
+    handles: list[str]
+    """The handles the claiming session is connected to."""
+
+
+class InboxClaim(BaseModel):
+    events: list[Event]
 
 
 class StepResult(BaseModel):
@@ -76,3 +83,14 @@ class MergedIn(BaseModel):
 class PullRequestIn(BaseModel):
     url: str
     state: PullRequestState
+
+
+class ToolCallIn(BaseModel):
+    name: str
+    arguments: dict[str, JsonValue]
+
+
+class ToolCallOut(BaseModel):
+    text: str
+    """What the tool returned, or why it failed."""
+    is_error: bool = False
