@@ -282,8 +282,9 @@ breaks CI, and leaves updates that need a significant migration for a person.
 
 `LinearIssues(team="ENG", label="fledge", repo="owner/name")` starts a run for
 each unfinished issue of the Linear team with key `ENG` that carries the
-label. The run works in the GitHub repository `repo`, and comments people add
-to the Linear issue reach the agent as guidance. Set `LINEAR_CLIENT_ID` and
+label. Add `status="Ready"` to take only the issues in that status. The run
+works in the GitHub repository `repo`, and comments people add to the Linear
+issue reach the agent as guidance. Set `LINEAR_CLIENT_ID` and
 `LINEAR_CLIENT_SECRET` to the [credentials of your Linear app](reference.md#credentials).
 
 Connect a session to the issue and the agent can comment on it too: to ask
