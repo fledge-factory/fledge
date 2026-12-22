@@ -58,7 +58,7 @@ Now make CI pass with the updated dependencies, and resolve any conflicts with
 the base branch listed above. Change the code to work with the
 new versions: do not pin a dependency back to an older version, and do not
 skip, weaken or delete tests. Run the project's checks and commit your work on
-the current branch. Do not push: you will be asked to.
+the current branch. Do not push: your commits are pushed for you.
 """
 
 MIGRATION = """\
