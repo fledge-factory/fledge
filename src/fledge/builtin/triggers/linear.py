@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, JsonValue
 
 from fledge.builtin.github import api as github
 from fledge.builtin.linear.api import CLIENT_ID_ENV, Answer, Linear
@@ -17,7 +17,9 @@ _SOURCE = Source(kind=ISSUE_KIND, label="Linear issue")
 _TEAM = """
 query($team: String!) {
   viewer { id }
-  teams(filter: {key: {eq: $team}}) { nodes { id } }
+  teams(filter: {key: {eq: $team}}) {
+    nodes { id states(first: 250) { nodes { name } } }
+  }
 }
 """
 
@@ -26,12 +28,17 @@ query { viewer { id } }
 """
 
 _ISSUES = """
-query($team: String!, $label: String!, $after: String) {
+query(
+  $team: String!
+  $label: String!
+  $state: WorkflowStateFilter!
+  $after: String
+) {
   issues(
     filter: {
       team: {key: {eq: $team}}
       labels: {name: {eq: $label}}
-      state: {type: {nin: ["completed", "canceled"]}}
+      state: $state
     }
     first: 100
     after: $after
@@ -41,6 +48,8 @@ query($team: String!, $label: String!, $after: String) {
   }
 }
 """
+
+_UNFINISHED: JsonValue = {"type": {"nin": ["completed", "canceled"]}}
 
 _COMMENTS = """
 query($id: String!, $since: DateTimeOrDuration!, $after: String) {
@@ -67,8 +76,17 @@ class _ViewerData(BaseModel):
     viewer: _Viewer
 
 
+class _State(BaseModel):
+    name: str
+
+
+class _States(BaseModel):
+    nodes: list[_State]
+
+
 class _Team(BaseModel):
     id: str
+    states: _States
 
 
 class _Teams(BaseModel):
@@ -124,6 +142,7 @@ class _CommentsData(BaseModel):
 
 class LinearIssuesTrigger:
     """Unfinished issues of the Linear team with key `team` carrying `label`.
+    With `status`, only the issues in the team's status of that name.
 
     Runs work in the GitHub repository `repo` ("owner/name"). It acts as the
     Linear OAuth app whose credentials are read from LINEAR_CLIENT_ID and
@@ -138,6 +157,7 @@ class LinearIssuesTrigger:
         team: str,
         label: str,
         repo: str,
+        status: str | None = None,
         *,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
@@ -145,16 +165,24 @@ class LinearIssuesTrigger:
         self._team = team
         self._label = label
         self._repo = repo
+        self._status = status
         self._own_id: str | None = None
 
     def check(self) -> None:
-        """Check the app's credentials are accepted and it can see the team."""
+        """Check the app's credentials are accepted, it can see the team, and the
+        team has the status."""
         data = self._linear.query(_TEAM, {"team": self._team}, Answer[_TeamData])
         self._own_id = data.viewer.id
         if not data.teams.nodes:
             raise TriggerCheckError(
                 f"the Linear app {CLIENT_ID_ENV} names cannot see a team with key "
                 f"{self._team!r}. Check the key, and the app's team access."
+            )
+        names = sorted(state.name for state in data.teams.nodes[0].states.nodes)
+        if self._status is not None and self._status not in names:
+            raise TriggerCheckError(
+                f"the Linear team {self._team} has no status named "
+                f"{self._status!r}; it has: {', '.join(names)}"
             )
 
     def _is_own(self, user: _User) -> bool:
@@ -167,10 +195,18 @@ class LinearIssuesTrigger:
     def poll(self) -> list[WorkItem]:
         items: list[WorkItem] = []
         after: str | None = None
+        state: JsonValue = (
+            _UNFINISHED if self._status is None else {"name": {"eq": self._status}}
+        )
         while True:
             page = self._linear.query(
                 _ISSUES,
-                {"team": self._team, "label": self._label, "after": after},
+                {
+                    "team": self._team,
+                    "label": self._label,
+                    "state": state,
+                    "after": after,
+                },
                 Answer[_IssuesData],
             ).issues
             items += [
@@ -222,6 +258,7 @@ class LinearIssues:
     team: str
     label: str
     repo: str
+    status: str | None = None
 
     def __post_init__(self) -> None:
         github.check_repo(self.repo)
@@ -229,6 +266,8 @@ class LinearIssues:
             raise ValueError("team must be non-empty")
         if not self.label:
             raise ValueError("label must be non-empty")
+        if self.status == "":
+            raise ValueError("status must be non-empty")
 
     @property
     def source(self) -> Source:
@@ -236,7 +275,11 @@ class LinearIssues:
 
     @property
     def description(self) -> str:
-        return f"watching Linear team {self.team} for issues labelled {self.label}"
+        in_status = f" in status {self.status}" if self.status is not None else ""
+        return (
+            f"watching Linear team {self.team} for issues "
+            f"labelled {self.label}{in_status}"
+        )
 
     def start(self) -> LinearIssuesTrigger:
-        return LinearIssuesTrigger(self.team, self.label, self.repo)
+        return LinearIssuesTrigger(self.team, self.label, self.repo, self.status)

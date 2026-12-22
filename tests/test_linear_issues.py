@@ -34,11 +34,12 @@ def minting(handler: Handler, mints: list[httpx.Request] | None = None) -> Handl
     return route
 
 
-def make_trigger(handler: Handler) -> LinearIssuesTrigger:
+def make_trigger(handler: Handler, status: str | None = None) -> LinearIssuesTrigger:
     return LinearIssuesTrigger(
         team="ENG",
         label="fledge",
         repo="acme/widgets",
+        status=status,
         transport=httpx.MockTransport(minting(handler)),
     )
 
@@ -80,6 +81,11 @@ def test_spec_starts_a_trigger() -> None:
 def test_spec_rejects_bad_arguments(team: str, label: str, repo: str) -> None:
     with pytest.raises(ValueError, match="must be"):
         LinearIssues(team=team, label=label, repo=repo)
+
+
+def test_spec_rejects_an_empty_status() -> None:
+    with pytest.raises(ValueError, match="status must be"):
+        LinearIssues(team="ENG", label="fledge", repo="acme/widgets", status="")
 
 
 @pytest.mark.parametrize("missing", ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"])
@@ -173,7 +179,24 @@ def test_poll_asks_for_the_team_and_label_and_follows_pages() -> None:
     ]
     first = requests[0]
     assert str(first.url) == "https://api.linear.app/graphql"
-    assert variables(first) == {"team": "ENG", "label": "fledge", "after": None}
+    assert variables(first) == {
+        "team": "ENG",
+        "label": "fledge",
+        "state": {"type": {"nin": ["completed", "canceled"]}},
+        "after": None,
+    }
+
+
+def test_poll_with_a_status_asks_for_issues_in_it() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"data": {"issues": page([])}})
+
+    make_trigger(handler, status="Ready").poll()
+
+    assert variables(requests[0])["state"] == {"name": {"eq": "Ready"}}
 
 
 def test_poll_guidance_asks_since_and_returns_only_peoples_comments() -> None:
@@ -219,6 +242,10 @@ def test_rejected_query_reports_linears_reason() -> None:
         make_trigger(handler).poll()
 
 
+def team(*statuses: str) -> dict[str, object]:
+    return {"id": "team-1", "states": {"nodes": [{"name": name} for name in statuses]}}
+
+
 def teams(nodes: list[dict[str, object]]) -> Handler:
     def handler(request: httpx.Request) -> httpx.Response:
         assert variables(request) == {"team": "ENG"}
@@ -230,7 +257,15 @@ def teams(nodes: list[dict[str, object]]) -> Handler:
 
 
 def test_check_passes_when_the_app_can_see_the_team() -> None:
-    make_trigger(teams([{"id": "team-1"}])).check()
+    make_trigger(teams([team("Backlog")])).check()
+
+
+def test_check_fails_when_the_team_has_no_such_status() -> None:
+    handler = teams([team("Todo", "Backlog")])
+
+    make_trigger(handler, status="Todo").check()
+    with pytest.raises(TriggerCheckError, match="'Ready'; it has: Backlog, Todo"):
+        make_trigger(handler, status="Ready").check()
 
 
 def test_check_fails_when_the_app_cannot_see_the_team() -> None:
