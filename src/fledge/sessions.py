@@ -103,11 +103,11 @@ class Session:
                 verdict = evaluate_with(
                     until, self.since, [self._hear(handle) for handle in self.handles]
                 )
-            self.since = engine.clock()
             if isinstance(verdict, Passed):
                 return
             if isinstance(verdict, Stopped):
                 raise RunStopped
+            self.since = engine.clock()
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")
             rounds += 1
