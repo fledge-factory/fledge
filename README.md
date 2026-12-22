@@ -17,16 +17,19 @@ different agent, you can write your own.
 ## Quickstart
 
 This quickstart uses the built-in GitHub trigger and Claude Code. You need
-Docker with Compose, [uv](https://docs.astral.sh/uv/), a GitHub token for the
-repository the agents will work on, and an Anthropic API key or Claude
-subscription.
+Docker with Compose, a GitHub token for the repository the agents will work on,
+and an Anthropic API key or Claude subscription. It runs the published
+`ghcr.io/fledge-factory/fledge:0.1.0` image for x86 and ARM, so there is
+nothing to clone or build.
 
-1. Clone fledge and generate a workflow for your repository:
+1. Download the Compose file and generate a workflow for your repository:
 
    ```bash
-   git clone https://github.com/fledge-factory/fledge.git
-   cd fledge
-   uv run fledge init --repo owner/name
+   mkdir fledge && cd fledge
+   curl -fsSLO https://raw.githubusercontent.com/fledge-factory/fledge/v0.1.0/compose.yaml
+   mkdir workflows
+   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/workflows:/workspace/workflows" \
+     ghcr.io/fledge-factory/fledge:0.1.0 fledge init --repo owner/name
    ```
 
 2. Create `.env`:
@@ -39,7 +42,7 @@ subscription.
 3. Start fledge, then open http://localhost:8000:
 
    ```bash
-   docker compose up --build
+   docker compose up
    ```
 
 4. Add the `fledge` label to an issue. Within 30 seconds a run appears in the
@@ -136,7 +139,8 @@ implementations go in the same directory as your workflows.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup and how to
-run fledge from your checkout.
+build the image from source and run
+fledge from your checkout.
 
 ## License
 

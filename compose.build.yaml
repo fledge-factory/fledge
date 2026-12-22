@@ -1,0 +1,5 @@
+# Builds the image from this checkout instead of pulling the published one:
+#   FLEDGE_IMAGE=fledge:dev docker compose -f compose.yaml -f compose.build.yaml up --build
+services:
+  fledge:
+    build: .

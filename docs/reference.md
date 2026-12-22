@@ -18,7 +18,7 @@ Fledge is configured with environment variables. With the bundled
 | `FLEDGE_STEP_MEMORY_LIMIT` | None | Memory cap for each step container, such as `2g`. A step that goes over the cap is killed by Docker and the step fails. |
 | `FLEDGE_STEP_SECRETS` | `GITHUB_TOKEN,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN` | Variables passed to step containers, comma-separated. |
 | `FLEDGE_WORKFLOWS_DIR` | `workflows` | Directory of workflow files. |
-| `FLEDGE_IMAGE` | `fledge:dev` | Image for step containers. |
+| `FLEDGE_IMAGE` | `fledge:dev` | Image for step containers. `compose.yaml` sets it to the published image it runs. |
 | `FLEDGE_API_URL` | `http://fledge:8000` | Where step containers reach `fledge serve`. |
 | `FLEDGE_DOCKER_NETWORK` | `fledge` | Docker network step containers join. |
 | `DATABASE_URL` | Set by `compose.yaml` | Postgres connection URL. |

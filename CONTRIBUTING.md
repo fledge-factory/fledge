@@ -14,6 +14,22 @@ uv run pre-commit run --all-files && uv run pytest
 
 Coding rules are in [AGENTS.md](AGENTS.md).
 
+## Releases
+
+Pushing a tag `vX.Y.Z` publishes the multi-arch image to
+`ghcr.io/fledge-factory/fledge` as `X.Y.Z` and `X.Y`. Before tagging, set the
+version in `pyproject.toml` and the default `FLEDGE_IMAGE` in `compose.yaml`,
+and update the pinned version and `compose.yaml` URL in `README.md` and
+`docs/index.md`.
+
+## Building the Compose stack from source
+
+To try a change in the full Compose stack, build the image from your checkout:
+
+```bash
+FLEDGE_IMAGE=fledge:dev docker compose -f compose.yaml -f compose.build.yaml up --build
+```
+
 ## Running fledge from your checkout
 
 The control plane runs on your machine. Steps still run in containers and use

@@ -16,7 +16,7 @@ This page takes one GitHub issue to a pull request on your machine.
 
 You need:
 
-- Docker with Compose, and [uv](https://docs.astral.sh/uv/).
+- Docker with Compose.
 - A GitHub repository for the agents to work on.
 - A GitHub token for that repository. For a fine-grained token, grant
   Contents and Pull requests read/write, and Issues, Checks, Commit statuses
@@ -25,12 +25,16 @@ You need:
 
 ## Create a workflow
 
-Clone fledge and generate a workflow for your repository:
+Download the Compose file for the release and generate a workflow for your
+repository. The `ghcr.io/fledge-factory/fledge:0.1.0` image is published for
+x86 and ARM, so it runs natively on Apple Silicon.
 
 ```bash
-git clone https://github.com/fledge-factory/fledge.git
-cd fledge
-uv run fledge init --repo owner/name
+mkdir fledge && cd fledge
+curl -fsSLO https://raw.githubusercontent.com/fledge-factory/fledge/v0.1.0/compose.yaml
+mkdir workflows
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/workflows:/workspace/workflows" \
+  ghcr.io/fledge-factory/fledge:0.1.0 fledge init --repo owner/name
 ```
 
 This writes `workflows/tickets.py`. It implements each issue labelled
@@ -52,8 +56,11 @@ To use a Claude subscription, set `CLAUDE_CODE_OAUTH_TOKEN` to the output of
 ## Start fledge
 
 ```bash
-docker compose up --build
+docker compose up
 ```
+
+Compose starts the control plane and runs every step container from the same
+image. To use another image or version, set `FLEDGE_IMAGE` before running it.
 
 Open <http://localhost:8000>. If your Docker socket is not at
 `/var/run/docker.sock`, set `DOCKER_SOCKET` to its path first.

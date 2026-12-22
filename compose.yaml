@@ -2,8 +2,9 @@
 # by the control plane through the Docker socket and join the same network.
 #
 #   Write workflows in ./workflows and put the secrets in .env (see README.md)
-#   docker compose up --build
-#   With Podman the equivalent is: podman compose up --build
+#   docker compose up
+#   With Podman the equivalent is: podman compose up
+#   To build the image from source instead, see CONTRIBUTING.md.
 services:
   postgres:
     image: postgres:17
@@ -19,8 +20,7 @@ services:
       retries: 30
 
   fledge:
-    build: .
-    image: fledge:dev
+    image: ${FLEDGE_IMAGE:-ghcr.io/fledge-factory/fledge:0.1.0}
     # Root only so it can use the Docker socket; step containers run as the
     # image's unprivileged user.
     user: root
@@ -29,6 +29,7 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:fledge@postgres/fledge
       FLEDGE_WORKFLOWS_DIR: /etc/fledge/workflows
+      FLEDGE_IMAGE: ${FLEDGE_IMAGE:-ghcr.io/fledge-factory/fledge:0.1.0}
     ports:
       - "127.0.0.1:8000:8000"
     # SELinux (on by default in the Podman machine) otherwise blocks the
