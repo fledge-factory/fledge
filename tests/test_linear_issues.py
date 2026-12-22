@@ -268,6 +268,20 @@ def test_check_fails_when_the_team_has_no_such_status() -> None:
         make_trigger(handler, status="Ready").check()
 
 
+def test_check_asks_for_one_team() -> None:
+    # Linear multiplies the page sizes of nested lists and refuses the query
+    # as too complex when the statuses are asked for on a full page of teams.
+    queries: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        queries.append(json.loads(request.content)["query"])
+        return teams([team("Ready")])(request)
+
+    make_trigger(handler).check()
+
+    assert "teams(filter: {key: {eq: $team}}, first: 1)" in queries[0]
+
+
 def test_check_fails_when_the_app_cannot_see_the_team() -> None:
     with pytest.raises(TriggerCheckError, match="cannot see a team with key 'ENG'"):
         make_trigger(teams([])).check()

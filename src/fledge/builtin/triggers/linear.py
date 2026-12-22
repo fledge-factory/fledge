@@ -17,7 +17,7 @@ _SOURCE = Source(kind=ISSUE_KIND, label="Linear issue")
 _TEAM = """
 query($team: String!) {
   viewer { id }
-  teams(filter: {key: {eq: $team}}) {
+  teams(filter: {key: {eq: $team}}, first: 1) {
     nodes { id states(first: 250) { nodes { name } } }
   }
 }
