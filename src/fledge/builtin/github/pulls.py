@@ -5,6 +5,7 @@ them one with a mock transport; the steps and waits around them build the
 real client with api.client from GITHUB_TOKEN.
 """
 
+import fcntl
 import logging
 import re
 from collections.abc import Callable, Iterator, Sequence
@@ -96,9 +97,22 @@ class PullRequest:
         return Branch(self.repo)
 
     def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
-        del session
         with api.client(api.token()) as client:
-            return said(client, self, since)
+            return [
+                *pushed_since(client, self, session.seen.get(self.key)),
+                *said(client, self, since),
+            ]
+
+    def before_turn(self, session: Session) -> None:
+        # A session that pushes to the branch has the head already: it is what
+        # the session committed, and moving its checkout could discard work.
+        if self.branch in session.handles:
+            return
+        # Nothing this session leaves uncommitted is pushed anywhere, and
+        # another session reviewing in the same checkout may be mid-turn.
+        head = checkout_head(self, discard=True)
+        if head is not None:
+            session.seen[self.key] = head
 
     def after_turn(self, session: Session) -> None:
         """Nothing: reading and answering a pull request does not push to it."""
@@ -140,6 +154,9 @@ class Branch:
     def events(self, session: Session, since: datetime) -> Sequence[FeedbackItem]:
         del session, since
         return []
+
+    def before_turn(self, session: Session) -> None:
+        """Nothing: the session's own commits are what the branch gets."""
 
     def after_turn(self, session: Session) -> None:
         # Fledge pushes what needs no judgement. The agent is asked only when
@@ -862,6 +879,28 @@ def _review_feedback(
     return found
 
 
+def pushed_since(
+    client: httpx.Client, pr: PullRequest, seen: str | None
+) -> list[FeedbackItem]:
+    """The pull request's new head, if it is not the commit `seen`.
+
+    Nothing while `seen` is None: a session that has not had a turn has not
+    looked at any commit yet.
+    """
+    if seen is None:
+        return []
+    state = _pull_request(client, pr)
+    head = state.head.sha
+    if head == seen or state.state == "closed":
+        return []
+    body = (
+        f"New commits were pushed to the pull request. Its head is now {head}, "
+        f"and was {seen} when you last looked. The checkout is at the new "
+        f"head. `git diff {seen} {head}` shows what changed."
+    )
+    return [FeedbackItem("github", body, pr.key)]
+
+
 def said(client: httpx.Client, pr: PullRequest, since: datetime) -> list[FeedbackItem]:
     """What people and Fledge's agents wrote on the pull request after `since`."""
     items: list[FeedbackItem] = []
@@ -965,8 +1004,14 @@ def checked_out_commit(ctx: StepContext, pr: PullRequest) -> str:
 
 
 @step
-def checkout_head(ctx: StepContext, pr: PullRequest) -> str | None:
-    """Move the checkout to the pull request's head; None once it is merged."""
+def checkout_head(
+    ctx: StepContext, pr: PullRequest, *, discard: bool = False
+) -> str | None:
+    """Move the checkout to the pull request's head; None once it is merged.
+
+    Uncommitted changes stop it, unless `discard` says they
+    are no one's work to keep.
+    """
     token = api.token()
     with api.client(token) as client:
         state = _pull_request(client, pr)
@@ -974,12 +1019,18 @@ def checkout_head(ctx: StepContext, pr: PullRequest) -> str | None:
         ctx.log(f"{pr.url} is merged")
         return None
     status = git(pr.repo.path, "status", "--porcelain")
-    if status:
+    if status and discard:
+        ctx.log(f"discarding uncommitted changes in {pr.repo.path}:\n{status}")
+    elif status:
         raise RuntimeError(
             f"the working tree of {pr.repo.path} has uncommitted changes:\n{status}"
         )
-    git(pr.repo.path, "fetch", "origin", f"refs/pull/{pr.number}/head", token=token)
-    git(pr.repo.path, "reset", "--hard", "FETCH_HEAD")
+    # Sessions that work in one checkout at the same time each move it before
+    # their turn, and git refuses a second fetch or reset while one runs.
+    with (pr.repo.path.parent / f".{pr.repo.path.name}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        git(pr.repo.path, "fetch", "origin", f"refs/pull/{pr.number}/head", token=token)
+        git(pr.repo.path, "reset", "--hard", "FETCH_HEAD")
     sha = git(pr.repo.path, "rev-parse", "HEAD")
     ctx.log(f"checked out {pr.url} at {sha}")
     return sha

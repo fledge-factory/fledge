@@ -42,6 +42,9 @@ class Session:
     since: datetime
     """Up to when the session has been given what was said on its handles."""
     handles: list[Handle] = field(default_factory=list)
+    seen: dict[str, str] = field(default_factory=dict)
+    """What a handle last showed the session, by the handle's key. A handle
+    sets it from a step's result, and reads it to tell what is new."""
 
     def connect(self, *handles: Handle) -> None:
         self.handles.extend(handles)
@@ -71,6 +74,8 @@ class Session:
             raise ValueError(
                 f"the handles of this session give two tools the same name: {names}"
             )
+        for handle in self.handles:
+            handle.before_turn(self)
         output = self.agent.turn(
             text,
             self.repo,

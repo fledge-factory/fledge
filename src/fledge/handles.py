@@ -54,6 +54,10 @@ class Handle(Protocol):
         """
         ...
 
+    def before_turn(self, session: "Session") -> None:
+        """Called from a workflow before each of the session's turns."""
+        ...
+
     def after_turn(self, session: "Session") -> None:
         """Called from a workflow after each of the session's turns."""
         ...
