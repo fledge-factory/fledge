@@ -21,6 +21,7 @@ from fledge.checks import (
 from fledge.core import Repo
 from fledge.engine import RunStopped
 from fledge.handles import Handle
+from fledge.tools import Tool
 
 if TYPE_CHECKING:
     from fledge.agents import Agent
@@ -68,12 +69,7 @@ class Session:
         """
         text = render_feedback(prompt) if isinstance(prompt, Feedback) else prompt
         schema = None if returns is None else TypeAdapter(returns).json_schema()
-        tools = [tool for handle in self.handles for tool in handle.tools(self)]
-        names = [tool.name for tool in tools]
-        if len(set(names)) != len(names):
-            raise ValueError(
-                f"the handles of this session give two tools the same name: {names}"
-            )
+        tools = self.tools()
         for handle in self.handles:
             handle.before_turn(self)
         output = self.agent.turn(
@@ -89,6 +85,16 @@ class Session:
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)
+
+    def tools(self) -> list[Tool]:
+        """What the connected handles let the agent do in its next turn."""
+        tools = [tool for handle in self.handles for tool in handle.tools(self)]
+        names = [tool.name for tool in tools]
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"the handles of this session give two tools the same name: {names}"
+            )
+        return tools
 
     def feedback(self, *, until: Check, max_rounds: int) -> Iterator[Feedback]:
         """Yield what the session should act on next, until the check passes:
