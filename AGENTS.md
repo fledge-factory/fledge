@@ -9,7 +9,8 @@ checked by Ruff, ty and pre-commit (config in `pyproject.toml` and
 - Setup: `uv sync`
 - Add a dependency: `uv add <pkg>` (dev: `uv add --dev <pkg>`). Never `pip install`, never edit `uv.lock` by hand.
 - Run anything: `uv run <cmd>`
-- Check everything: `uv run pre-commit run --all-files && uv run pytest`
+- Check everything: `uv run pre-commit run --all-files && uv run pytest`. `git add` new files
+  first: pre-commit skips files git does not track, and passes without checking them.
 
 ## Definition of done
 

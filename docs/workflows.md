@@ -188,7 +188,7 @@ except RoundsExhausted:
 | --- | --- | --- |
 | `agent.approves(prompt, repo)` | The agent approves. | The agent's comments. |
 | `command(argv, repo)` | The command exits 0 in the repository. | The end of its output. |
-| `checks_green(pr)` | CI on the pull request's head commit is green and the branch has no conflicts with its base. | Failing checks, with the end of the job log for GitHub Actions, and conflicts with the base. |
+| `checks_green(pr)` | CI on the pull request's head commit is green and the branch has no conflicts with its base. | Failing checks, with the end of the failed step's log for GitHub Actions, and conflicts with the base. |
 | `merged(pr)` | The pull request is merged. | Failing checks and conflicts with the base. |
 | `closed(pr)` | The pull request is merged or closed. | None. |
 
