@@ -209,7 +209,7 @@ for feedback in until(reviewer.approves(REVIEW, repo), max_rounds=3):
 | Call | What it does |
 | --- | --- |
 | `clone_repo(url)` | Clones the repository and creates the run's branch, `fledge/<run id prefix>`. Returns a `Repo`. |
-| `open_pull_request(agent, repo, draft=False)` | Has the agent commit, push and open a pull request. Returns a `PullRequest`. |
+| `open_pull_request(agent, repo, draft=False)` or `open_pull_request(session, draft=False)` | Has the agent commit, push and open a pull request. Returns a `PullRequest`. With a session, the agent's later commits are pushed after each turn. |
 | `push(agent, pr)` | Has the agent merge in anything new on the remote branch, commit and push. |
 | `mark_ready(pr)` | Takes a draft pull request out of draft. |
 | `checkout_pull_request(work)` | Clones the repository and checks out the head of a pull request found by `GitHubPullRequests`. Returns a `PullRequest`. |
