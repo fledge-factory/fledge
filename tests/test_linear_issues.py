@@ -1,12 +1,14 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
+from fledge.builtin.linear.api import TOKEN_URL, MissingCredentialsError
 from fledge.builtin.triggers import LinearIssues
-from fledge.builtin.triggers.linear import LinearIssuesTrigger, MissingApiKeyError
+from fledge.builtin.triggers.linear import LinearIssuesTrigger
 from fledge.core import WorkItem
 from fledge.triggers import Comment, Trigger, TriggerCheckError
 
@@ -14,8 +16,22 @@ Handler = Callable[[httpx.Request], httpx.Response]
 
 
 @pytest.fixture(autouse=True)
-def linear_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LINEAR_API_KEY", "test-key")
+def linear_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LINEAR_CLIENT_ID", "client-id")
+    monkeypatch.setenv("LINEAR_CLIENT_SECRET", "client-secret")
+
+
+def minting(handler: Handler, mints: list[httpx.Request] | None = None) -> Handler:
+    """Answer token requests with token-1, token-2, ... and pass the rest on."""
+    seen: list[httpx.Request] = [] if mints is None else mints
+
+    def route(request: httpx.Request) -> httpx.Response:
+        if str(request.url) != TOKEN_URL:
+            return handler(request)
+        seen.append(request)
+        return httpx.Response(200, json={"access_token": f"token-{len(seen)}"})
+
+    return route
 
 
 def make_trigger(handler: Handler) -> LinearIssuesTrigger:
@@ -23,7 +39,7 @@ def make_trigger(handler: Handler) -> LinearIssuesTrigger:
         team="ENG",
         label="fledge",
         repo="acme/widgets",
-        transport=httpx.MockTransport(handler),
+        transport=httpx.MockTransport(minting(handler)),
     )
 
 
@@ -66,10 +82,62 @@ def test_spec_rejects_bad_arguments(team: str, label: str, repo: str) -> None:
         LinearIssues(team=team, label=label, repo=repo)
 
 
-def test_missing_api_key_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("LINEAR_API_KEY")
-    with pytest.raises(MissingApiKeyError):
+@pytest.mark.parametrize("missing", ["LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"])
+def test_missing_credentials_raise(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    monkeypatch.delenv(missing)
+    with pytest.raises(MissingCredentialsError, match=missing):
         LinearIssuesTrigger(team="ENG", label="fledge", repo="acme/widgets")
+
+
+def test_queries_carry_a_token_minted_once_from_the_apps_credentials() -> None:
+    mints: list[httpx.Request] = []
+    queries: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        queries.append(request)
+        return httpx.Response(200, json={"data": {"issues": page([])}})
+
+    trigger = LinearIssuesTrigger(
+        team="ENG",
+        label="fledge",
+        repo="acme/widgets",
+        transport=httpx.MockTransport(minting(handler, mints)),
+    )
+    trigger.poll()
+    trigger.poll()
+
+    assert [parse_qs(mint.content.decode()) for mint in mints] == [
+        {
+            "grant_type": ["client_credentials"],
+            "scope": ["read,write"],
+            "client_id": ["client-id"],
+            "client_secret": ["client-secret"],
+        }
+    ]
+    assert [query.headers["Authorization"] for query in queries] == [
+        "Bearer token-1",
+        "Bearer token-1",
+    ]
+
+
+def test_a_refused_token_is_replaced_and_the_query_retried_once() -> None:
+    tokens: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tokens.append(request.headers["Authorization"])
+        if len(tokens) == 1:
+            return httpx.Response(401)
+        return httpx.Response(200, json={"data": {"issues": page([])}})
+
+    assert make_trigger(handler).poll() == []
+    assert tokens == ["Bearer token-1", "Bearer token-2"]
+
+
+def test_a_token_refused_twice_is_an_error() -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        make_trigger(lambda request: httpx.Response(401)).poll()
 
 
 def test_poll_asks_for_the_team_and_label_and_follows_pages() -> None:
@@ -105,20 +173,22 @@ def test_poll_asks_for_the_team_and_label_and_follows_pages() -> None:
     ]
     first = requests[0]
     assert str(first.url) == "https://api.linear.app/graphql"
-    assert first.headers["Authorization"] == "test-key"
     assert variables(first) == {"team": "ENG", "label": "fledge", "after": None}
 
 
-def test_poll_guidance_asks_since_and_skips_comments_without_a_user() -> None:
+def test_poll_guidance_asks_since_and_returns_only_peoples_comments() -> None:
     since = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if "comments" not in json.loads(request.content)["query"]:
+            return httpx.Response(200, json={"data": {"viewer": {"id": "app"}}})
         seen.append(request)
         comments = page(
             [
-                {"id": "c1", "body": "do this", "user": {"name": "Alice"}},
+                {"id": "c1", "body": "do this", "user": {"id": "u1", "name": "Alice"}},
                 {"id": "c2", "body": "synced", "user": None},
+                {"id": "c3", "body": "On it", "user": {"id": "app", "name": "fledge"}},
             ]
         )
         return httpx.Response(200, json={"data": {"issue": {"comments": comments}}})
@@ -152,22 +222,29 @@ def test_rejected_query_reports_linears_reason() -> None:
 def teams(nodes: list[dict[str, object]]) -> Handler:
     def handler(request: httpx.Request) -> httpx.Response:
         assert variables(request) == {"team": "ENG"}
-        return httpx.Response(200, json={"data": {"teams": {"nodes": nodes}}})
+        return httpx.Response(
+            200, json={"data": {"viewer": {"id": "app"}, "teams": {"nodes": nodes}}}
+        )
 
     return handler
 
 
-def test_check_passes_when_the_key_can_see_the_team() -> None:
+def test_check_passes_when_the_app_can_see_the_team() -> None:
     make_trigger(teams([{"id": "team-1"}])).check()
 
 
-@pytest.mark.parametrize(
-    ("handler", "message"),
-    [
-        (lambda request: httpx.Response(401), "rejected LINEAR_API_KEY"),
-        (teams([]), "cannot see a Linear team with key 'ENG'"),
-    ],
-)
-def test_check_names_what_is_wrong(handler: Handler, message: str) -> None:
-    with pytest.raises(TriggerCheckError, match=message):
-        make_trigger(handler).check()
+def test_check_fails_when_the_app_cannot_see_the_team() -> None:
+    with pytest.raises(TriggerCheckError, match="cannot see a team with key 'ENG'"):
+        make_trigger(teams([])).check()
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_check_fails_when_linear_rejects_the_credentials(status: int) -> None:
+    trigger = LinearIssuesTrigger(
+        team="ENG",
+        label="fledge",
+        repo="acme/widgets",
+        transport=httpx.MockTransport(lambda request: httpx.Response(status)),
+    )
+    with pytest.raises(TriggerCheckError, match="rejected LINEAR_CLIENT_ID"):
+        trigger.check()

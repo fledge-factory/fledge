@@ -9,10 +9,11 @@ and checks the repository requires have passed.
 `merged_when_able` is a custom wait: the built-in `merged`, with the merge
 added.
 
-Add LINEAR_API_KEY to `.env` for the trigger.
+Add LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET to `.env` for the trigger.
 """
 
 from fledge import Agent, Run, Verdict, WaitContext, wait, workflow
+from fledge.builtin import linear
 from fledge.builtin.github import (
     PullRequest,
     api,
@@ -71,6 +72,9 @@ def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
 def linear_bug_fixes(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
     session = fixer.session(repo)
+    # Connected to the issue, the agent can comment on it and move its status,
+    # and is given what people write there.
+    session.connect(linear.issue(run.work))
     session.prompt(FIX.format(work=run.work))
 
     # Connected to the pull request, the agent is given its reviews and
