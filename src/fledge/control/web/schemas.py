@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from fledge.control.store import (
     CallStatus,
     EventKind,
-    Guidance,
+    InboxItem,
     RunRow,
     RunStatus,
     Store,
@@ -61,7 +61,7 @@ class CallOut(BaseModel):
     finished_at: datetime | None
 
 
-class GuidanceOut(BaseModel):
+class InboxItemOut(BaseModel):
     id: UUID
     handle: str
     author: str
@@ -82,7 +82,7 @@ class RunDetail(BaseModel):
     run: RunOut
     pull_requests: list[PullRequestOut]
     calls: list[CallOut]
-    guidance: list[GuidanceOut]
+    inbox: list[InboxItemOut]
 
 
 class EventOut(BaseModel):
@@ -95,8 +95,8 @@ class EventOut(BaseModel):
     message: str
 
 
-def guidance_out(guidance: Guidance) -> GuidanceOut:
-    return GuidanceOut(
+def inbox_item_out(guidance: InboxItem) -> InboxItemOut:
+    return InboxItemOut(
         id=guidance.id,
         handle=guidance.handle,
         author=guidance.author,
@@ -121,7 +121,7 @@ async def run_detail(store: Store, run_id: UUID) -> RunDetail:
             for pr in await store.list_pull_requests(run_id)
         ],
         calls=[CallOut.model_validate(c) for c in journal],
-        guidance=[guidance_out(g) for g in await store.list_guidance(run_id)],
+        inbox=[inbox_item_out(g) for g in await store.list_inbox(run_id)],
     )
 
 

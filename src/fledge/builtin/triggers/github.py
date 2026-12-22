@@ -376,7 +376,7 @@ class GitHubPullRequestsTrigger:
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
         # The checks on a pull request report its conversation to each agent
-        # waiting on it. Guidance goes to one agent only, so reporting the
+        # waiting on it. InboxItem goes to one agent only, so reporting the
         # conversation here as well would deliver a comment twice to one
         # agent and not at all to another.
         del item_external_id, since

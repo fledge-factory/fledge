@@ -1,4 +1,4 @@
-"""Postgres persistence for runs, their calls, events, guidance and workflow snapshots."""
+"""Postgres persistence for runs, their calls, events, inbox and workflow snapshots."""
 
 import hashlib
 from collections.abc import Mapping, Sequence
@@ -127,30 +127,19 @@ class UsageRow:
 
 
 @dataclass(frozen=True)
-class Guidance:
+class InboxItem:
     id: UUID
     run_id: UUID
     handle: str
     external_id: str
-    kind: str
     author: str
     body: str
-    ref: str | None
-    answers: str | None
     created_at: datetime
     delivered_at: datetime | None
 
     @property
     def event(self) -> handles.Event:
-        return handles.Event(
-            self.handle,
-            self.external_id,
-            self.kind,
-            self.author,
-            self.body,
-            self.ref,
-            self.answers,
-        )
+        return handles.Event(self.handle, self.external_id, self.author, self.body)
 
 
 @dataclass(frozen=True)
@@ -203,7 +192,7 @@ _RUN = sql.SQL(", ").join(
 )
 _CALL = _columns(CallRow)
 _EVENT = _columns(Event)
-_GUIDANCE = _columns(Guidance)
+_INBOX = _columns(InboxItem)
 _USAGE = _columns(UsageRow)
 _PULL_REQUEST = _columns(PullRequestRow)
 _FILES = TypeAdapter(dict[str, str])
@@ -747,7 +736,9 @@ class Store:
             )
             return await cur.fetchall()
 
-    async def add_guidance(self, run_id: UUID, event: handles.Event) -> Guidance | None:
+    async def add_to_inbox(
+        self, run_id: UUID, event: handles.Event
+    ) -> InboxItem | None:
         """Store an event for the run. None if it is already stored.
 
         Every source of events calls this, whether it polls or is called by
@@ -755,31 +746,28 @@ class Store:
         """
         async with (
             self._pool.connection() as conn,
-            conn.cursor(row_factory=class_row(Guidance)) as cur,
+            conn.cursor(row_factory=class_row(InboxItem)) as cur,
         ):
             await cur.execute(
                 sql.SQL(
-                    "INSERT INTO guidance "
-                    "(run_id, handle, external_id, kind, author, body, ref, answers) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+                    "INSERT INTO inbox "
+                    "(run_id, handle, external_id, author, body) "
+                    "VALUES (%s, %s, %s, %s, %s) "
                     "ON CONFLICT (run_id, handle, external_id) DO NOTHING RETURNING {}"
-                ).format(_GUIDANCE),
+                ).format(_INBOX),
                 (
                     run_id,
                     event.handle,
                     event.external_id,
-                    event.kind,
                     event.author,
                     event.body,
-                    event.ref,
-                    event.answers,
                 ),
             )
             return await cur.fetchone()
 
-    async def claim_guidance(
+    async def claim_inbox(
         self, run_id: UUID, connected: Sequence[str]
-    ) -> list[Guidance]:
+    ) -> list[InboxItem]:
         """Mark undelivered guidance delivered and return it, oldest first.
 
         `connected` are the handles the claiming session is connected to, and
@@ -788,7 +776,7 @@ class Store:
         """
         async with (
             self._pool.connection() as conn,
-            conn.cursor(row_factory=class_row(Guidance)) as cur,
+            conn.cursor(row_factory=class_row(InboxItem)) as cur,
         ):
             if connected:
                 await cur.execute(
@@ -799,29 +787,29 @@ class Store:
             # SKIP LOCKED keeps two concurrent claims from both returning a row.
             await cur.execute(
                 sql.SQL(
-                    "UPDATE guidance SET delivered_at = now() WHERE id IN ("
-                    "SELECT id FROM guidance "
+                    "UPDATE inbox SET delivered_at = now() WHERE id IN ("
+                    "SELECT id FROM inbox "
                     "WHERE run_id = %s AND delivered_at IS NULL "
                     "AND (handle = ANY(%s) OR handle NOT IN ("
                     "SELECT handle FROM connected_handles WHERE run_id = %s)) "
                     "FOR UPDATE SKIP LOCKED) RETURNING {}"
-                ).format(_GUIDANCE),
+                ).format(_INBOX),
                 (run_id, list(connected), run_id),
             )
             return sorted(
                 await cur.fetchall(), key=lambda row: (row.created_at, str(row.id))
             )
 
-    async def list_guidance(self, run_id: UUID) -> list[Guidance]:
+    async def list_inbox(self, run_id: UUID) -> list[InboxItem]:
         """Oldest first, delivered or not."""
         async with (
             self._pool.connection() as conn,
-            conn.cursor(row_factory=class_row(Guidance)) as cur,
+            conn.cursor(row_factory=class_row(InboxItem)) as cur,
         ):
             await cur.execute(
                 sql.SQL(
-                    "SELECT {} FROM guidance WHERE run_id = %s ORDER BY created_at, id"
-                ).format(_GUIDANCE),
+                    "SELECT {} FROM inbox WHERE run_id = %s ORDER BY created_at, id"
+                ).format(_INBOX),
                 (run_id,),
             )
             return await cur.fetchall()

@@ -696,9 +696,7 @@ async def test_guidance_during_a_wait_becomes_feedback(
     orch = orchestrator(store, runner)
     run = await make_run(store, until_green)
     await orch.tick()
-    assert await store.add_guidance(
-        run.id, Event("web", "w1", "comment", "alice", "add tests")
-    )
+    assert await store.add_to_inbox(run.id, Event("web", "w1", "alice", "add tests"))
 
     await orch.tick()
     waited = await latest_call(store, run)
@@ -737,7 +735,7 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     orch = orchestrator(store, runner)
     run = await make_run(store, session_until_green)
     await orch.tick()
-    await store.add_guidance(run.id, Event(TICKET, "c1", "comment", "ann", "use tabs"))
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
 
     await orch.tick()
 
@@ -754,11 +752,9 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
         ],
     }
     # The handle is now the session's: nothing else in the run takes its guidance.
-    await store.add_guidance(run.id, Event(TICKET, "c2", "comment", "ann", "and docs"))
-    assert await store.claim_guidance(run.id, []) == []
-    assert [g.body for g in await store.claim_guidance(run.id, [TICKET])] == [
-        "and docs"
-    ]
+    await store.add_to_inbox(run.id, Event(TICKET, "c2", "ann", "and docs"))
+    assert await store.claim_inbox(run.id, []) == []
+    assert [g.body for g in await store.claim_inbox(run.id, [TICKET])] == ["and docs"]
 
 
 async def test_wait_that_stops_the_run_cancels_it(
@@ -1032,7 +1028,7 @@ async def test_a_wait_and_a_step_are_in_flight_together_and_guidance_answers_the
         "running",
     )
 
-    await store.add_guidance(run.id, Event(TICKET, "c1", "comment", "ann", "use tabs"))
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
     await orch.tick()
 
     after = await calls_by_name(store, run)

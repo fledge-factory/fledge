@@ -102,7 +102,7 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def guidance_verdict(events: Sequence[Event]) -> JsonValue:
+def inbox_verdict(events: Sequence[Event]) -> JsonValue:
     """What a wait records when a person sent guidance while the run was in it."""
     feedback = Feedback(
         [

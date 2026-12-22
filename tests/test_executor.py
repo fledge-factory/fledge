@@ -20,11 +20,8 @@ BASE = f"/internal/step-runs/{STEP_RUN_ID}"
 GUIDANCE: dict[str, str | None] = {
     "handle": "linear.issue:1",
     "external_id": "c1",
-    "kind": "comment",
     "author": "ann",
     "body": "use tabs",
-    "ref": "c1",
-    "answers": None,
 }
 FAST = RetryPolicy(window=1.0, interval=0.001)
 FAST_READY = ReadyPolicy(timeout=1.0, interval=0.01)
@@ -61,7 +58,7 @@ def summarize(ctx: StepContext, repo: Repo, note: str) -> Summary:
         path=str(repo.path),
         title=ctx.work.title,
         note=note,
-        guidance=ctx.claim_guidance(["linear.issue:1"]),
+        guidance=ctx.claim_inbox(["linear.issue:1"]),
         run_id=str(ctx.run_id),
         workspace=str(ctx.workspace),
     )
@@ -152,7 +149,7 @@ class FakeControlPlane:
         path = request.url.path
         if request.method == "GET" and path == BASE:
             return httpx.Response(200, json=self.context)
-        if request.method == "POST" and path == f"{BASE}/guidance/claim":
+        if request.method == "POST" and path == f"{BASE}/inbox/claim":
             events, self.guidance = self.guidance, []
             return httpx.Response(200, json={"events": events})
         posted = {"/events", "/result", "/usage", "/merged"}
@@ -207,10 +204,10 @@ def test_success_reports_the_typed_result_and_sends_token_on_every_call() -> Non
         BASE,
         f"{BASE}/events",
         f"{BASE}/events",
-        f"{BASE}/guidance/claim",
+        f"{BASE}/inbox/claim",
         f"{BASE}/result",
     ]
-    assert fake.bodies("/guidance/claim") == [{"handles": ["linear.issue:1"]}]
+    assert fake.bodies("/inbox/claim") == [{"handles": ["linear.issue:1"]}]
     assert {r.headers["Authorization"] for r in fake.requests} == {
         f"Bearer {CREDENTIAL}"
     }

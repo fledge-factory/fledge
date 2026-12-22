@@ -26,8 +26,8 @@ from fledge.wire import (
     WORKSPACE_PATH,
     EventIn,
     EventsIn,
-    GuidanceClaim,
-    GuidanceClaimIn,
+    InboxClaim,
+    InboxClaimIn,
     MergedIn,
     PullRequestIn,
     StepResult,
@@ -84,10 +84,10 @@ class ControlPlane:
         body = EventsIn(events=[EventIn(kind=kind, message=message)])
         self._request("POST", "/events", body.model_dump(mode="json"))
 
-    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
-        body = GuidanceClaimIn(handles=list(handles))
-        response = self._request("POST", "/guidance/claim", body.model_dump())
-        return GuidanceClaim.model_validate(response.json()).events
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        body = InboxClaimIn(handles=list(handles))
+        response = self._request("POST", "/inbox/claim", body.model_dump())
+        return InboxClaim.model_validate(response.json()).events
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         body = UsageIn(
@@ -155,8 +155,8 @@ class ExecutorContext:
     def agent_event(self, message: str) -> None:
         self.control_plane.post_event("agent", message)
 
-    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
-        return self.control_plane.claim_guidance(handles)
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
+        return self.control_plane.claim_inbox(handles)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)

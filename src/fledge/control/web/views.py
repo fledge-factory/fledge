@@ -64,7 +64,7 @@ from fledge.control.web import run_metrics
 from fledge.control.web.schemas import (
     CallOut,
     EventOut,
-    GuidanceOut,
+    InboxItemOut,
     PullRequestOut,
     RunDetail,
     RunOut,
@@ -857,12 +857,12 @@ def _calls_list(
     ]
 
 
-def _guidance_list(guidance: Sequence[GuidanceOut], *, oob: bool) -> Element:
+def _inbox_list(guidance: Sequence[InboxItemOut], *, oob: bool) -> Element:
     if not guidance:
-        return p("#guidance.muted", hx_swap_oob="true" if oob else False)[
+        return p("#inbox.muted", hx_swap_oob="true" if oob else False)[
             "Comments on the issue reach the agents as guidance."
         ]
-    return ul("#guidance", hx_swap_oob="true" if oob else False)[
+    return ul("#inbox", hx_swap_oob="true" if oob else False)[
         (
             li[
                 span(".mono.muted")[f"{item.author}/{item.handle}"],
@@ -940,8 +940,8 @@ def run_page(
                         ],
                     ],
                     section[
-                        h2["Guidance"],
-                        div(".card")[_guidance_list(detail.guidance, oob=False)],
+                        h2["Inbox"],
+                        div(".card")[_inbox_list(detail.inbox, oob=False)],
                     ],
                     section[
                         h2["Events"],
@@ -993,7 +993,7 @@ def run_live(  # noqa: PLR0913 - one argument per thing the poll carries
         _calls_list(
             detail.calls, view, run_metrics.call_costs(metrics.usage), oob=True
         ),
-        _guidance_list(detail.guidance, oob=True),
+        _inbox_list(detail.inbox, oob=True),
         div(hx_swap_oob="beforeend:#events")[_event_lines(events)],
         updates,
     ]

@@ -283,12 +283,12 @@ class Orchestrator:
     async def _poll(
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
     ) -> JsonValue:
-        # Guidance from a person answers a wait of the run. With several waits
+        # InboxItem from a person answers a wait of the run. With several waits
         # in flight, guidance that more than one may claim goes to whichever
         # is polled first.
-        guidance = await self._store.claim_guidance(run.id, call.handles)
+        guidance = await self._store.claim_inbox(run.id, call.handles)
         if guidance:
-            return checks.guidance_verdict([g.event for g in guidance])
+            return checks.inbox_verdict([g.event for g in guidance])
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
         merges: list[datetime] = []

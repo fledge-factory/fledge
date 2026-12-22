@@ -20,7 +20,7 @@ pytestmark = pytest.mark.anyio
 
 
 def web_event(body: str, external_id: str, author: str = "web") -> Event:
-    return Event("web", external_id, "comment", author, body)
+    return Event("web", external_id, author, body)
 
 
 UNTRUSTED_TITLE = "<script>alert(1)</script>"
@@ -140,11 +140,9 @@ async def test_get_run_includes_steps_and_guidance(
     run = await make_run(store)
     step, _ = await make_step(store, run)
     await store.finish_call(step.id, "succeeded", {"branch": "fledge/1"})
-    await store.add_guidance(run.id, web_event("first", "w1"))
-    await store.claim_guidance(run.id, [])
-    await store.add_guidance(
-        run.id, Event("github.issue:1", "c1", "comment", "alice", "second")
-    )
+    await store.add_to_inbox(run.id, web_event("first", "w1"))
+    await store.claim_inbox(run.id, [])
+    await store.add_to_inbox(run.id, Event("github.issue:1", "c1", "alice", "second"))
 
     response = await client.get(f"/api/runs/{run.id}")
     assert response.status_code == 200
@@ -156,7 +154,7 @@ async def test_get_run_includes_steps_and_guidance(
     assert step_out["status"] == "succeeded"
     assert step_out["result"] == {"branch": "fledge/1"}
     assert "token_hash" not in step_out
-    assert [(g["body"], g["delivered"]) for g in body["guidance"]] == [
+    assert [(g["body"], g["delivered"]) for g in body["inbox"]] == [
         ("first", True),
         ("second", False),
     ]
@@ -216,7 +214,7 @@ async def test_guidance_cannot_be_sent_from_the_web_or_api(
     run = await make_run(store)
     response = await client.post(path.format(id=run.id), data={"body": "use tabs"})
     assert response.status_code == 404
-    assert await store.list_guidance(run.id) == []
+    assert await store.list_inbox(run.id) == []
     page = (await client.get(f"/runs/{run.id}")).text
     assert "Comments on the issue reach the agents as guidance." in page
     assert "guidance-form" not in page
@@ -227,7 +225,7 @@ async def test_guidance_cannot_be_sent_from_the_web_or_api(
     [
         ("GET", "", None),
         ("POST", "/events", {"events": []}),
-        ("POST", "/guidance/claim", {"handles": []}),
+        ("POST", "/inbox/claim", {"handles": []}),
         ("POST", "/result", {"status": "succeeded"}),
         ("POST", "/usage", TURN_USAGE),
         ("POST", "/merged", {"at": "2026-11-01T12:00:00Z"}),
@@ -247,7 +245,7 @@ async def test_internal_routes_require_the_step_token(
     method, suffix, payload = route
     run = await make_run(store)
     step, _ = await make_step(store, run)
-    await store.add_guidance(run.id, web_event("pending", "w1"))
+    await store.add_to_inbox(run.id, web_event("pending", "w1"))
     response = await client.request(
         method, f"/internal/step-runs/{step.id}{suffix}", json=payload, headers=headers
     )
@@ -255,7 +253,7 @@ async def test_internal_routes_require_the_step_token(
     refreshed = await store.get_call(step.id)
     assert refreshed is not None
     assert refreshed.status == "running"
-    [guidance] = await store.list_guidance(run.id)
+    [guidance] = await store.list_inbox(run.id)
     assert guidance.delivered_at is None
     assert await store.list_usage(run.id) == []
     assert (await store.get_run(run.id)) == run
@@ -345,11 +343,9 @@ async def test_internal_guidance_is_claimed_once(
 ) -> None:
     run = await make_run(store)
     step, token = await make_step(store, run)
-    await store.add_guidance(run.id, web_event("first", "w1"))
-    await store.add_guidance(
-        run.id, Event("linear.issue:1", "c1", "comment", "ann", "second", ref="c1")
-    )
-    url = f"/internal/step-runs/{step.id}/guidance/claim"
+    await store.add_to_inbox(run.id, web_event("first", "w1"))
+    await store.add_to_inbox(run.id, Event("linear.issue:1", "c1", "ann", "second"))
+    url = f"/internal/step-runs/{step.id}/inbox/claim"
     claim = {"handles": ["linear.issue:1"]}
 
     response = await client.post(url, json=claim, headers=bearer(token))
@@ -359,20 +355,14 @@ async def test_internal_guidance_is_claimed_once(
             {
                 "handle": "web",
                 "external_id": "w1",
-                "kind": "comment",
                 "author": "web",
                 "body": "first",
-                "ref": None,
-                "answers": None,
             },
             {
                 "handle": "linear.issue:1",
                 "external_id": "c1",
-                "kind": "comment",
                 "author": "ann",
                 "body": "second",
-                "ref": "c1",
-                "answers": None,
             },
         ]
     }
@@ -517,7 +507,7 @@ async def test_run_page_renders_calls_and_guidance(
     for index, result in enumerate(results):
         step, _ = await make_step(store, run, index, f"call_{index}")
         await store.finish_call(step.id, "succeeded", result)
-    await store.add_guidance(run.id, web_event("<b>bold</b>", "w1"))
+    await store.add_to_inbox(run.id, web_event("<b>bold</b>", "w1"))
 
     response = await client.get(f"/runs/{run.id}")
     assert response.status_code == 200

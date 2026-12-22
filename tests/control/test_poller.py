@@ -30,7 +30,7 @@ def work_item(external_id: str) -> WorkItem:
 class FakeTrigger:
     items: list[WorkItem] = field(default_factory=list)
     comments: dict[str, list[Comment]] = field(default_factory=dict)
-    guidance_calls: list[tuple[str, datetime]] = field(default_factory=list)
+    inbox_calls: list[tuple[str, datetime]] = field(default_factory=list)
 
     def check(self) -> None:
         pass
@@ -39,7 +39,7 @@ class FakeTrigger:
         return self.items
 
     def poll_guidance(self, item_external_id: str, since: datetime) -> list[Comment]:
-        self.guidance_calls.append((item_external_id, since))
+        self.inbox_calls.append((item_external_id, since))
         return self.comments.get(item_external_id, [])
 
 
@@ -99,12 +99,12 @@ async def test_comments_on_active_runs_become_guidance_once(store: Store) -> Non
     await poller.poll_once()
     await poller.poll_once()
 
-    guidance = await store.list_guidance(run.id)
+    guidance = await store.list_inbox(run.id)
     assert [g.event for g in guidance] == [
-        Event(HANDLE, "c1", "comment", "ann", "use the v2 API", ref="c1"),
-        Event(HANDLE, "c2", "comment", "bob", "and add a test", ref="c2"),
+        Event(HANDLE, "c1", "ann", "use the v2 API"),
+        Event(HANDLE, "c2", "bob", "and add a test"),
     ]
-    assert trigger.guidance_calls[-1] == ("1", run.created_at)
+    assert trigger.inbox_calls[-1] == ("1", run.created_at)
 
 
 async def test_finished_runs_are_not_polled_for_guidance(store: Store) -> None:
@@ -117,7 +117,7 @@ async def test_finished_runs_are_not_polled_for_guidance(store: Store) -> None:
 
     await poller.poll_once()
 
-    assert trigger.guidance_calls == [("1", run.created_at)]
+    assert trigger.inbox_calls == [("1", run.created_at)]
 
 
 async def test_one_failing_trigger_does_not_block_another(

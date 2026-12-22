@@ -52,14 +52,12 @@ class Poller:
                 binding.trigger.poll_guidance, run.external_id, run.created_at
             )
             for comment in comments:
-                await self._store.add_guidance(
+                await self._store.add_to_inbox(
                     run.id,
                     Event(
                         handle=work_item_key(binding.source.kind, run.external_id),
                         external_id=comment.external_id,
-                        kind="comment",
                         author=comment.author,
                         body=comment.body,
-                        ref=comment.external_id,
                     ),
                 )

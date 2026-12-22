@@ -51,6 +51,6 @@ schema is served at `/docs`.
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/runs` | List runs, newest first. |
-| `GET /api/runs/{id}` | One run with its calls and guidance. |
+| `GET /api/runs/{id}` | One run with its calls and inbox. |
 | `GET /api/runs/{id}/events?after={event_id}` | Events after a cursor. |
 | `POST /api/runs/{id}/cancel` | Cancel a run. |
