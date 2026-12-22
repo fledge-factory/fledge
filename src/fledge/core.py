@@ -85,7 +85,7 @@ class StepContext(Protocol):
 
     def agent_event(self, message: str) -> None: ...
 
-    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
         """Undelivered guidance for a session connected to `handles`: what
         came from them, and from handles no session is connected to.
         Claiming marks it delivered."""

@@ -157,7 +157,7 @@ class _Approval:
         return Feedback([FeedbackItem(self.agent.name, c) for c in review.comments])
 
 
-def _guidance_prompt(events: list[Event]) -> str:
+def _inbox_prompt(events: list[Event]) -> str:
     messages = "\n\n".join(
         f"Message {number}:\n{event.body}"
         for number, event in enumerate(events, start=1)
@@ -210,11 +210,11 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         # if a later one fails the step.
         if turn.usage is not None:
             ctx.record_usage(agent.name, turn.usage)
-        guidance = ctx.claim_guidance(handles)
+        guidance = ctx.claim_inbox(handles)
         if not guidance:
             break
         ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
-        prompt = _guidance_prompt(guidance)
+        prompt = _inbox_prompt(guidance)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
     return TurnOutput(turn.final_message, turn.structured)

@@ -3,7 +3,7 @@
 Routes, all under the bearer token in STEP_TOKEN_ENV:
     GET  /internal/step-runs/{id}                  returns StepRunContext
     POST /internal/step-runs/{id}/events           body EventsIn
-    POST /internal/step-runs/{id}/guidance/claim   body GuidanceClaimIn, returns GuidanceClaim
+    POST /internal/step-runs/{id}/inbox/claim   body InboxClaimIn, returns InboxClaim
     POST /internal/step-runs/{id}/result           body StepResult
     POST /internal/step-runs/{id}/usage            body UsageIn
     POST /internal/step-runs/{id}/merged           body MergedIn
@@ -50,12 +50,12 @@ class EventsIn(BaseModel):
     events: list[EventIn]
 
 
-class GuidanceClaimIn(BaseModel):
+class InboxClaimIn(BaseModel):
     handles: list[str]
     """The handles the claiming session is connected to."""
 
 
-class GuidanceClaim(BaseModel):
+class InboxClaim(BaseModel):
     events: list[Event]
 
 

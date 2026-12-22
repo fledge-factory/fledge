@@ -266,33 +266,31 @@ async def test_guidance(store: Store) -> None:
     run = await make_run(store)
 
     issue = "github.issue:1"
-    web = await store.add_guidance(
-        run.id, Event("web", "w1", "comment", "alice", "use the v2 API")
+    web = await store.add_to_inbox(
+        run.id, Event("web", "w1", "alice", "use the v2 API")
     )
     assert web is not None
-    comment = Event(issue, "c1", "comment", "bob", "add tests", ref="c1")
-    stored = await store.add_guidance(run.id, comment)
+    comment = Event(issue, "c1", "bob", "add tests")
+    stored = await store.add_to_inbox(run.id, comment)
     assert stored is not None
     assert stored.event == comment
-    again = Event(issue, "c1", "comment", "bob", "again")
-    assert await store.add_guidance(run.id, again) is None
+    again = Event(issue, "c1", "bob", "again")
+    assert await store.add_to_inbox(run.id, again) is None
     # The same id on another handle is another event.
-    assert await store.add_guidance(
-        run.id, Event("web", "c1", "comment", "alice", "and lint")
-    )
+    assert await store.add_to_inbox(run.id, Event("web", "c1", "alice", "and lint"))
 
-    claimed = await store.claim_guidance(run.id, [])
+    claimed = await store.claim_inbox(run.id, [])
     assert [g.body for g in claimed] == ["use the v2 API", "add tests", "and lint"]
     assert all(g.delivered_at is not None for g in claimed)
-    assert await store.claim_guidance(run.id, []) == []
+    assert await store.claim_inbox(run.id, []) == []
 
-    late = await store.add_guidance(
-        run.id, Event("web", "w2", "comment", "alice", "also update docs")
+    late = await store.add_to_inbox(
+        run.id, Event("web", "w2", "alice", "also update docs")
     )
     assert late is not None
-    assert [g.id for g in await store.claim_guidance(run.id, [])] == [late.id]
+    assert [g.id for g in await store.claim_inbox(run.id, [])] == [late.id]
 
-    history = await store.list_guidance(run.id)
+    history = await store.list_inbox(run.id)
     assert [g.id for g in history] == [*(g.id for g in claimed), late.id]
     assert all(g.delivered_at is not None for g in history)
 
@@ -302,20 +300,20 @@ async def test_guidance_on_a_connected_handle_goes_only_to_its_session(
 ) -> None:
     run = await make_run(store)
     issue, pull = "linear.issue:1", "github.pull_request:2"
-    await store.add_guidance(run.id, Event(issue, "c1", "comment", "ann", "on issue"))
-    await store.add_guidance(run.id, Event("web", "w1", "comment", "bob", "on web"))
+    await store.add_to_inbox(run.id, Event(issue, "c1", "ann", "on issue"))
+    await store.add_to_inbox(run.id, Event("web", "w1", "bob", "on web"))
 
     # Connecting is recorded by the session's first claim.
-    assert [g.body for g in await store.claim_guidance(run.id, [pull])] == [
+    assert [g.body for g in await store.claim_inbox(run.id, [pull])] == [
         "on issue",
         "on web",
     ]
 
-    await store.add_guidance(run.id, Event(pull, "c2", "comment", "ann", "on pull"))
-    await store.add_guidance(run.id, Event("web", "w2", "comment", "bob", "more web"))
-    assert [g.body for g in await store.claim_guidance(run.id, [])] == ["more web"]
-    assert [g.body for g in await store.claim_guidance(run.id, [issue])] == []
-    assert [g.body for g in await store.claim_guidance(run.id, [pull])] == ["on pull"]
+    await store.add_to_inbox(run.id, Event(pull, "c2", "ann", "on pull"))
+    await store.add_to_inbox(run.id, Event("web", "w2", "bob", "more web"))
+    assert [g.body for g in await store.claim_inbox(run.id, [])] == ["more web"]
+    assert [g.body for g in await store.claim_inbox(run.id, [issue])] == []
+    assert [g.body for g in await store.claim_inbox(run.id, [pull])] == ["on pull"]
 
 
 async def test_search_runs_pages_both_ways(store: Store) -> None:

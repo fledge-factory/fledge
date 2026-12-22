@@ -17,21 +17,15 @@ class Event:
     """Something a person did on a handle, as its integration reports it.
 
     However an integration learns of it, by polling or from a webhook, it
-    reaches a run through `Store.add_guidance`.
+    reaches a run through `Store.add_to_inbox`.
     """
 
     handle: str
     """The key of the handle it happened on."""
     external_id: str
     """Identifies the event within its handle; the same event is stored once."""
-    kind: str
-    """Named by the integration, such as "comment"."""
     author: str
     body: str
-    ref: str | None = None
-    """What a reply to this event is addressed to, in the integration's terms."""
-    answers: str | None = None
-    """Set by the integration when the event answers a question an agent asked."""
 
 
 def work_item_key(source_kind: str, external_id: str) -> str:

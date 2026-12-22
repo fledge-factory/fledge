@@ -21,7 +21,7 @@ from fledge.checks import (
     Verdict,
     WaitContext,
     check,
-    guidance_verdict,
+    inbox_verdict,
     render_feedback,
     until,
     wait,
@@ -116,7 +116,7 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         del message
 
-    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
         return []
 
     def record_pull_request(self, url: str, state: PullRequestState) -> None:
@@ -411,10 +411,10 @@ def test_guidance_recorded_for_a_wait_arrives_as_feedback(tmp_path: Path) -> Non
     outcome, _ = drive(
         flow,
         [
-            guidance_verdict(
+            inbox_verdict(
                 [
-                    Event("web", "w1", "comment", "ann", "use tabs"),
-                    Event("linear.issue:1", "c1", "comment", "bob", "add a test"),
+                    Event("web", "w1", "ann", "use tabs"),
+                    Event("linear.issue:1", "c1", "bob", "add a test"),
                 ]
             ),
             PASSED,

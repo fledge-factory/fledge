@@ -105,7 +105,7 @@ class FakeContext:
     def agent_event(self, message: str) -> None:
         self.logs.append(message)
 
-    def claim_guidance(self, handles: Sequence[str]) -> list[Event]:
+    def claim_inbox(self, handles: Sequence[str]) -> list[Event]:
         return []
 
     def record_usage(self, agent: str, usage: Usage) -> None:
