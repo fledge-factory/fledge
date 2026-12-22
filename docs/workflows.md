@@ -313,6 +313,24 @@ def linear_tickets(run: Run) -> None:
 opens a pull request for each issue labelled Bug, answers reviews and failing
 checks, and merges it once its required reviews and checks pass.
 
+## Schedules
+
+`Cron(schedule="0 6 * * 1", repo="owner/name")` starts one run each time the
+five-field cron expression (minute, hour, day, month, weekday; UTC) comes due,
+for standing jobs such as checking for doc drift or dead code. The run works in
+the GitHub repository `repo`. A time that passes while fledge is not running is
+skipped.
+
+```python
+from fledge.builtin.triggers import Cron
+
+
+@workflow(trigger=Cron(schedule="0 6 * * 1", repo="owner/name"))
+def weekly_dead_code(run: Run) -> None:
+    repo = clone_repo(run.work.repo_url)
+    ...
+```
+
 ## Sandboxes
 
 A sandbox adds services and environment variables to a container. Give one to
