@@ -86,7 +86,7 @@ class Setup:
         await self.store.save_snapshot(self.snapshot.hash, self.snapshot.files)
 
     def polled(self) -> set[str]:
-        return set(self.poller._triggers)  # noqa: SLF001  # no public view of the polled set
+        return set(self.poller._triggers)  # no public view of the polled set
 
 
 @pytest.fixture
@@ -104,7 +104,7 @@ async def test_a_changed_file_is_picked_up(setup: Setup) -> None:
     await setup.reloader.reload_once()
 
     assert setup.triggers == {"tickets": "v2"}
-    binding = setup.poller._triggers["tickets"]  # noqa: SLF001  # see polled()
+    binding = setup.poller._triggers["tickets"]  # see polled()
     assert binding.workflow.snapshot_hash != setup.first_hash
 
 
@@ -126,7 +126,7 @@ async def test_a_run_in_progress_keeps_its_old_code(setup: Setup) -> None:
 
     await setup.reloader.reload_once()
 
-    new_hash = setup.poller._triggers["tickets"].workflow.snapshot_hash  # noqa: SLF001  # see polled()
+    new_hash = setup.poller._triggers["tickets"].workflow.snapshot_hash  # see polled()
     assert await setup.loader.workflow(setup.first_hash, "tickets") is old
     assert await setup.loader.workflow(new_hash, "tickets") is not old
 
@@ -140,7 +140,7 @@ async def test_a_broken_file_keeps_the_old_workflows_and_shows_the_error(
     await setup.reloader.reload_once()
 
     assert setup.polled() == {"tickets"}
-    assert setup.poller._triggers["tickets"].workflow.snapshot_hash == (  # noqa: SLF001  # see polled()
+    assert setup.poller._triggers["tickets"].workflow.snapshot_hash == (  # see polled()
         setup.first_hash
     )
     assert "SyntaxError" in setup.load_errors[RELOAD_ERROR_KEY]
