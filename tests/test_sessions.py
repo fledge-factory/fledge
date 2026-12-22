@@ -376,7 +376,7 @@ def test_run_cancels_the_run_when_the_check_says_stop() -> None:
     assert outcome == Cancelled()
 
 
-def test_a_later_run_asks_for_feedback_since_the_earlier_one_returned() -> None:
+def test_a_later_run_asks_again_for_what_a_passing_check_may_have_missed() -> None:
     @workflow(trigger=TRIGGER)
     def flow(run: Run) -> None:
         del run
@@ -390,6 +390,24 @@ def test_a_later_run_asks_for_feedback_since_the_earlier_one_returned() -> None:
     assert outcome == Succeeded()
     assert [call.args["since"] for call in calls if call.kind == "wait"] == [
         START.isoformat(),
+        START.isoformat(),
+    ]
+
+
+def test_a_later_wait_skips_feedback_the_session_was_already_given() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.run(until=approved(), max_rounds=1)
+        session.run(until=approved(), max_rounds=1)
+
+    outcome, calls = drive(flow, [feedback("first"), turn("did it"), PASSED, PASSED])
+
+    assert outcome == Succeeded()
+    assert [call.args["since"] for call in calls if call.kind == "wait"] == [
+        START.isoformat(),
+        finished_at(0).isoformat(),
         finished_at(0).isoformat(),
     ]
 
