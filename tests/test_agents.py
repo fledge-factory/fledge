@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from pydantic import JsonValue, TypeAdapter
 
-from fledge import engine
+from fledge import engine, toolcall
 from fledge.agents import Agent, Review, run_turn
 from fledge.builtin.triggers import GitHubIssues
 from fledge.checks import Feedback, FeedbackItem, until
@@ -26,6 +26,7 @@ from fledge.engine import (
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
 from fledge.tools import Tool
+from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
 START = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 WORK = WorkItem(
@@ -418,9 +419,12 @@ def tool_json(name: str, handle: str) -> JsonValue:
     return TypeAdapter(Tool).dump_python(tool, mode="json")
 
 
-def test_run_turn_gives_the_harness_the_tools_in_every_turn(
-    ctx: FakeContext,
+def test_run_turn_tells_the_agent_its_tools_commands_in_every_turn(
+    monkeypatch: pytest.MonkeyPatch, ctx: FakeContext
 ) -> None:
+    monkeypatch.setenv(API_URL_ENV, "http://control-plane")
+    monkeypatch.setenv(STEP_RUN_ID_ENV, str(uuid4()))
+    monkeypatch.setenv(STEP_TOKEN_ENV, "step-credential")
     ctx.pending_inbox = [[comment("add tests")]]
     args = turn_args(ctx.workspace, "start") | {
         "tools": [tool_json("comment", "github.pull_request:5")],
@@ -428,5 +432,10 @@ def test_run_turn_gives_the_harness_the_tools_in_every_turn(
 
     output = run_turn.execute(ctx, args)
 
-    assert [[tool.name for tool in turn.tools] for turn in TURNS] == [["comment"]] * 2
+    state_dir = ctx.workspace / "agents" / "dev" / "state"
+    command = f"{toolcall.command_path()} tool {state_dir} comment"
+    assert [command in turn.prompt for turn in TURNS] == [True, True]
+    assert TURNS[0].prompt.startswith("start\n\n")
     assert output == turn_output("done 2")
+    # The step's credential does not stay in the workspace after the step.
+    assert not (state_dir / "fledge_toolcall.json").exists()

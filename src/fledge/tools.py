@@ -2,7 +2,7 @@
 
 A tool's function runs in the control plane, not in the agent's container, so
 the credentials it uses never reach the agent. The container asks for a call
-through the internal API; see `fledge.toolserver`.
+through the internal API; see `fledge.toolcall`.
 """
 
 import dataclasses

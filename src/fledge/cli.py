@@ -4,6 +4,7 @@ import os
 import sys
 from pathlib import Path
 
+from fledge import toolcall
 from fledge.executor import execute_from_env
 from fledge.scaffold import write_github_workflow
 
@@ -28,6 +29,12 @@ def _parser() -> argparse.ArgumentParser:
 
     commands.add_parser("migrate", help="apply database migrations")
     commands.add_parser("step-exec", help="run one step (inside a step container)")
+
+    tool = commands.add_parser(
+        "tool", help="call a tool of the agent's turn (inside a step container)"
+    )
+    tool.add_argument("state_dir", type=Path)
+    tool.add_argument("name")
     return parser
 
 
@@ -55,3 +62,5 @@ def main() -> None:
             migrate(os.environ[DATABASE_URL_ENV])
         case "step-exec":
             sys.exit(execute_from_env())
+        case "tool":
+            sys.exit(toolcall.main(args.state_dir, args.name, sys.stdin, sys.stdout))

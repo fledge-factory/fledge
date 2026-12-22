@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from pydantic import JsonValue
 
 if TYPE_CHECKING:
-    from fledge.tools import Tool
+    pass
 
 
 @dataclass(frozen=True)
@@ -26,9 +26,6 @@ class Turn:
     """None on an agent's first turn in a run."""
     output_schema: Mapping[str, JsonValue] | None = None
     """JSON Schema the agent's final answer must satisfy."""
-    tools: "Sequence[Tool]" = ()
-    """What the agent can ask the control plane to do. A harness that supports
-    them starts `fledge.toolserver` as an MCP server for the turn."""
 
 
 @dataclass(frozen=True)

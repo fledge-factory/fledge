@@ -8,18 +8,15 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from pydantic import BaseModel, Field, JsonValue, ValidationError
+from pydantic import JsonValue, ValidationError
 
-from fledge import toolserver
-from fledge.harnesses import Turn
+from fledge import toolcall
 from fledge.tools import Tool, ToolResult, bind, run
 from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
 STEP_RUN_ID = uuid4()
 CREDENTIAL = "step-run-credential"
 PULL = "github.pull_request:5"
-# What Claude Code 2.1.220 sends in `initialize`.
-CLAUDE_CODE_PROTOCOL = "2025-11-25"
 
 
 @dataclass(frozen=True)
@@ -116,95 +113,49 @@ def control_plane() -> Iterator[StubControlPlane]:
     server.server_close()
 
 
-def request(request_id: int, method: str, **params: JsonValue) -> dict[str, JsonValue]:
-    return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
-
-
-def converse(
-    state_dir: Path,
-    control_plane: StubControlPlane,
-    tools: list[Tool],
-    messages: list[dict[str, JsonValue]],
-) -> list[dict[str, JsonValue]]:
-    """Start the server as a harness does, send it `messages` and return its replies."""
-    argv = toolserver.server_argv(Turn("go", state_dir, state_dir, None, tools=tools))
-    done = subprocess.run(  # noqa: S603 - the server under test, started with this interpreter
-        argv,
-        input="".join(json.dumps(message) + "\n" for message in messages),
-        env={
-            API_URL_ENV: control_plane.url,
-            STEP_RUN_ID_ENV: str(STEP_RUN_ID),
-            STEP_TOKEN_ENV: CREDENTIAL,
-        },
+def call(
+    state_dir: Path, name: str, arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the command as an agent's shell does, with none of the step's variables."""
+    return subprocess.run(  # noqa: S603 - the command under test, started with this interpreter
+        [str(toolcall.command_path()), "tool", str(state_dir), name],
+        input=arguments,
+        env={},
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
         timeout=30,
     )
-    return [json.loads(line) for line in done.stdout.splitlines()]
 
 
-def test_the_server_speaks_mcp_as_claude_code_does(
-    tmp_path: Path, control_plane: StubControlPlane
+@pytest.fixture
+def offered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, control_plane: StubControlPlane
+) -> str:
+    """What the agent is told once the posting tool is offered in tmp_path."""
+    monkeypatch.setenv(API_URL_ENV, control_plane.url)
+    monkeypatch.setenv(STEP_RUN_ID_ENV, str(STEP_RUN_ID))
+    monkeypatch.setenv(STEP_TOKEN_ENV, CREDENTIAL)
+    return toolcall.offer(tmp_path, [posting_tool()])
+
+
+def test_the_agent_is_told_the_command_and_arguments_of_each_tool(
+    tmp_path: Path, offered: str
 ) -> None:
+    assert f"{toolcall.command_path()} tool {tmp_path} post" in offered
+    assert "post: Post to the thread." in offered
+    assert '"required": ["body"]' in offered
+
+
+def test_the_command_asks_the_control_plane_and_prints_what_the_tool_did(
+    tmp_path: Path, control_plane: StubControlPlane, offered: str
+) -> None:
+    del offered
     control_plane.answers.append((200, {"text": "posted"}))
 
-    replies = converse(
-        tmp_path,
-        control_plane,
-        [posting_tool()],
-        [
-            request(
-                0,
-                "initialize",
-                protocolVersion=CLAUDE_CODE_PROTOCOL,
-                capabilities={"roots": {"listChanged": True}, "elicitation": {}},
-                clientInfo={"name": "claude-code", "version": "2.1.220"},
-            ),
-            {"jsonrpc": "2.0", "method": "notifications/initialized"},
-            request(1, "tools/list"),
-            request(2, "tools/call", name="post", arguments={"body": "hi"}),
-            request(3, "resources/list"),
-        ],
-    )
+    done = call(tmp_path, "post", '{"body": "hi"}')
 
-    assert replies == [
-        {
-            "jsonrpc": "2.0",
-            "id": 0,
-            "result": {
-                "protocolVersion": CLAUDE_CODE_PROTOCOL,
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": "fledge", "version": "1"},
-            },
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "result": {
-                "tools": [
-                    {
-                        "name": "post",
-                        "description": "Post to the thread.",
-                        "inputSchema": posting_tool().input_schema,
-                    }
-                ]
-            },
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 2,
-            "result": {
-                "content": [{"type": "text", "text": "posted"}],
-                "isError": False,
-            },
-        },
-        {
-            "jsonrpc": "2.0",
-            "id": 3,
-            "error": {"code": -32601, "message": "no method 'resources/list'"},
-        },
-    ]
+    assert (done.returncode, done.stdout) == (0, "posted\n")
     assert control_plane.requests == [
         (
             f"/internal/step-runs/{STEP_RUN_ID}/tools/call",
@@ -214,63 +165,42 @@ def test_the_server_speaks_mcp_as_claude_code_does(
     ]
 
 
-def test_the_server_offers_its_latest_protocol_to_a_client_it_does_not_know(
-    tmp_path: Path, control_plane: StubControlPlane
+def test_a_failed_or_refused_call_is_an_error_to_the_agent(
+    tmp_path: Path, control_plane: StubControlPlane, offered: str
 ) -> None:
-    [reply] = converse(
-        tmp_path,
-        control_plane,
-        [],
-        [request(0, "initialize", protocolVersion="1999-01-01")],
-    )
-
-    assert reply["result"] == {
-        "protocolVersion": toolserver.PROTOCOL_VERSIONS[0],
-        "capabilities": {"tools": {}},
-        "serverInfo": {"name": "fledge", "version": "1"},
-    }
-
-
-class Content(BaseModel):
-    text: str
-
-
-class CallResult(BaseModel):
-    content: list[Content]
-    is_error: bool = Field(alias="isError")
-
-
-def call_results(replies: list[dict[str, JsonValue]]) -> list[tuple[str, bool]]:
-    results = [CallResult.model_validate(reply["result"]) for reply in replies]
-    return [(result.content[0].text, result.is_error) for result in results]
-
-
-def test_a_failed_or_refused_call_is_an_error_to_the_agent_and_is_not_counted(
-    tmp_path: Path, control_plane: StubControlPlane
-) -> None:
+    del offered
     control_plane.answers += [
         (200, {"text": "ValueError: no such thread", "is_error": True}),
         (404, {"detail": "this step was not given a tool named 'post'"}),
     ]
 
-    replies = converse(
-        tmp_path,
-        control_plane,
-        [posting_tool()],
-        [
-            request(1, "tools/call", name="post", arguments={"body": "hi"}),
-            request(2, "tools/call", name="post", arguments={"body": "hi"}),
-            request(3, "tools/call", name="merge", arguments={}),
-        ],
-    )
+    results = [
+        call(tmp_path, "post", '{"body": "hi"}'),
+        call(tmp_path, "post", '{"body": "hi"}'),
+        call(tmp_path, "merge", "{}"),
+    ]
+    not_json = call(tmp_path, "post", "hi")
+    assert not_json.returncode == 2
+    assert not_json.stdout.startswith("standard input is not a JSON object")
 
-    assert call_results(replies) == [
-        ("ValueError: no such thread", True),
+    assert [(done.returncode, done.stdout.splitlines()[0]) for done in results] == [
+        (1, "ValueError: no such thread"),
         (
+            1,
             "the control plane refused the call: "
             '{"detail": "this step was not given a tool named \'post\'"}',
-            True,
         ),
-        ("this turn has no tool named 'merge'", True),
+        (2, "this turn has no tool named 'merge'; it has ['post']"),
     ]
     assert len(control_plane.requests) == 2
+
+
+def test_a_withdrawn_offer_leaves_no_credential_behind(
+    tmp_path: Path, offered: str
+) -> None:
+    del offered
+    assert CREDENTIAL in (tmp_path / "fledge_toolcall.json").read_text()
+
+    toolcall.withdraw(tmp_path)
+
+    assert list(tmp_path.iterdir()) == []
