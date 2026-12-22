@@ -1118,6 +1118,24 @@ def test_checks_green_reports_a_failure_with_its_log_tail_without_waiting(
     assert "Authorization" not in log_requests[1].headers
 
 
+def test_checks_green_ends_the_log_at_the_failed_steps_error(repo: Repo) -> None:
+    cleanup = [f"cleanup {n}" for n in range(60)]
+    log = ["ruff: 2 errors", "##[error]Process completed with exit code 1.", *cleanup]
+    github = FakeGitHub(
+        check_runs=[check_run(7, "lint", conclusion="failure")],
+        logs={7: "\n".join(log)},
+    )
+
+    verdict = pulls.ci_verdict(github.client(), pull_request(repo), SINCE, SINCE)
+
+    assert isinstance(verdict, Feedback)
+    [item] = verdict.items
+    assert item.body.endswith(
+        "The job's log up to its last error:\n"
+        "ruff: 2 errors\n##[error]Process completed with exit code 1."
+    )
+
+
 @pytest.mark.parametrize("code", [404, 410])
 def test_checks_green_says_when_the_log_is_gone(repo: Repo, code: int) -> None:
     github = FakeGitHub(

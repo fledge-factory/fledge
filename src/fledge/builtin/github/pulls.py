@@ -53,6 +53,9 @@ requests per poll and waits on people, keeps the control plane's interval."""
 
 LOG_TAIL_LINES = 50
 
+_LOG_ERROR = "##[error]"
+"""Marks an error in a GitHub Actions log. A failed step's output ends with one."""
+
 PULL_REQUEST_KIND = "github.pull_request"
 """The source kind of the pull requests trigger, and the prefix of a pull
 request's handle key."""
@@ -692,8 +695,16 @@ def _job_log_tail(client: httpx.Client, pr: PullRequest, job_id: int) -> str:
     if response.status_code in (httpx.codes.NOT_FOUND, httpx.codes.GONE):
         return "The job's log is no longer available."
     response.raise_for_status()
-    tail = "\n".join(response.text.splitlines()[-LOG_TAIL_LINES:])
-    return f"End of the job's log:\n{tail}"
+    lines = response.text.splitlines()
+    # The steps after the failed one, such as checkout's cleanup, log enough to
+    # push its output out of the tail.
+    errors = [n for n, line in enumerate(lines, start=1) if _LOG_ERROR in line]
+    heading = "End of the job's log"
+    if errors:
+        lines = lines[: errors[-1]]
+        heading = "The job's log up to its last error"
+    tail = "\n".join(lines[-LOG_TAIL_LINES:])
+    return f"{heading}:\n{tail}"
 
 
 def _check_run_feedback(
