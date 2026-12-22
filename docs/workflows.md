@@ -288,7 +288,8 @@ to the Linear issue reach the agent as guidance. Set `LINEAR_CLIENT_ID` and
 
 Connect a session to the issue and the agent can comment on it too: to ask
 the person who filed it a question, answer what they wrote, or report what it
-did. Its comments are posted as your Linear app.
+did. It can also move the issue to another of its team's statuses. Both are
+done as your Linear app.
 
 ```python
 from fledge.builtin import linear

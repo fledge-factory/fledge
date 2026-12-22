@@ -23,6 +23,18 @@ mutation($issue: String!, $body: String!) {
 }
 """
 
+_STATES = """
+query($issue: String!) {
+  issue(id: $issue) { team { states { nodes { id name } } } }
+}
+"""
+
+_SET_STATE = """
+mutation($issue: String!, $state: String!) {
+  issueUpdate(id: $issue, input: {stateId: $state}) { success }
+}
+"""
+
 
 class _Result(BaseModel):
     success: bool
@@ -30,6 +42,31 @@ class _Result(BaseModel):
 
 class _CommentCreateData(BaseModel):
     comment_create: _Result = Field(alias="commentCreate")
+
+
+class _State(BaseModel):
+    id: str
+    name: str
+
+
+class _States(BaseModel):
+    nodes: list[_State]
+
+
+class _Team(BaseModel):
+    states: _States
+
+
+class _IssueTeam(BaseModel):
+    team: _Team
+
+
+class _StatesData(BaseModel):
+    issue: _IssueTeam
+
+
+class _IssueUpdateData(BaseModel):
+    issue_update: _Result = Field(alias="issueUpdate")
 
 
 @dataclass(frozen=True)
@@ -74,7 +111,19 @@ class LinearIssue:
                     "you write is posted to the issue."
                 ),
                 issue=self,
-            )
+            ),
+            bind(
+                set_status_tool,
+                handle=self.key,
+                name="set_issue_status",
+                description=(
+                    f"Move Linear issue {self.ref} to another status, named as "
+                    'its team names it, such as "In Progress" or "In Review". '
+                    "If the team has no status of that name the call fails "
+                    "and lists the ones it has."
+                ),
+                issue=self,
+            ),
         ]
 
 
@@ -91,3 +140,25 @@ def comment_tool(issue: LinearIssue, body: str) -> ToolResult:
     if not data.comment_create.success:
         raise RuntimeError(f"Linear did not create the comment on {issue.ref}")
     return ToolResult(f"commented on {issue.ref}")
+
+
+def set_status_tool(issue: LinearIssue, status: str) -> ToolResult:
+    """The issue's `set_issue_status` tool. It runs in the control plane."""
+    linear = Linear()
+    states = linear.query(
+        _STATES, {"issue": issue.id}, Answer[_StatesData]
+    ).issue.team.states.nodes
+    wanted = [state for state in states if state.name.casefold() == status.casefold()]
+    if not wanted:
+        names = ", ".join(sorted(state.name for state in states))
+        raise ValueError(
+            f"the team of {issue.ref} has no status named {status!r}; it has: {names}"
+        )
+    data = linear.query(
+        _SET_STATE,
+        {"issue": issue.id, "state": wanted[0].id},
+        Answer[_IssueUpdateData],
+    )
+    if not data.issue_update.success:
+        raise RuntimeError(f"Linear did not move {issue.ref} to {wanted[0].name}")
+    return ToolResult(f"moved {issue.ref} to {wanted[0].name}")

@@ -72,8 +72,8 @@ def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
 def linear_bug_fixes(run: Run) -> None:
     repo = clone_repo(run.work.repo_url)
     session = fixer.session(repo)
-    # Connected to the issue, the agent can comment on it, and is given what
-    # people write there.
+    # Connected to the issue, the agent can comment on it and move its status,
+    # and is given what people write there.
     session.connect(linear.issue(run.work))
     session.prompt(FIX.format(work=run.work))
 
