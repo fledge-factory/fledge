@@ -144,6 +144,12 @@ class EvidenceRow:
 
 
 @dataclass(frozen=True)
+class ImageRow:
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
 class InboxItem:
     id: UUID
     run_id: UUID
@@ -767,6 +773,28 @@ class Store:
                 (run_id,),
             )
             return await cur.fetchall()
+
+    async def add_image(self, run_id: UUID, media_type: str, data: bytes) -> UUID:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "INSERT INTO evidence_images (run_id, media_type, data) "
+                "VALUES (%s, %s, %s) RETURNING id",
+                (run_id, media_type, data),
+            )
+            image_id: UUID = _one(await cur.fetchone())[0]
+            return image_id
+
+    async def get_image(self, run_id: UUID, image_id: UUID) -> ImageRow | None:
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(ImageRow)) as cur,
+        ):
+            await cur.execute(
+                "SELECT media_type, data FROM evidence_images "
+                "WHERE run_id = %s AND id = %s",
+                (run_id, image_id),
+            )
+            return await cur.fetchone()
 
     async def record_evidence_post(
         self, run_id: UUID, name: str, pull_request_url: str

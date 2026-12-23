@@ -161,6 +161,17 @@ def page_routes(
         events = await _events(store, run_id, 0)
         return str(views.run_page(detail, events, agent, await _metrics(store, run_id)))
 
+    @router.get("/runs/{run_id}/images/{image_id}")
+    async def run_image(run_id: UUID, image_id: UUID) -> Response:
+        image = await store.get_image(run_id, image_id)
+        if image is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "image not found")
+        headers = {
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        }
+        return Response(image.data, media_type=image.media_type, headers=headers)
+
     @router.get("/runs/{run_id}/live")
     async def run_live(
         run_id: UUID,

@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import TypeAdapter
 
 from fledge import tools
@@ -19,6 +19,7 @@ from fledge.wire import (
     EvidenceIn,
     EvidenceOut,
     EvidencePostIn,
+    ImageOut,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -63,11 +64,46 @@ def _step_run_auth(store: Store) -> Callable[..., Awaitable[CallRow]]:
     return authorized_step_run
 
 
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+def image_type(start: bytes) -> str | None:
+    """The media type of an image that begins with `start`, if it is one the
+    run page shows. What the agent calls the file says nothing about it."""
+    if start.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if start[:4] == b"RIFF" and start[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def _evidence_routes(
     store: Store,
     authorized_step_run: Callable[..., Awaitable[CallRow]],
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.post("/images")
+    async def upload_image(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)], request: Request
+    ) -> ImageOut:
+        data = bytearray()
+        async for chunk in request.stream():
+            data += chunk
+            if len(data) > MAX_IMAGE_BYTES:
+                raise HTTPException(
+                    status.HTTP_413_CONTENT_TOO_LARGE, "an image can be up to 10 MB"
+                )
+        media_type = image_type(bytes(data[:12]))
+        if media_type is None:
+            raise HTTPException(
+                status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                "an image must be a PNG, JPEG or WebP file",
+            )
+        image_id = await store.add_image(step_run.run_id, media_type, bytes(data))
+        return ImageOut(id=image_id)
 
     @router.post("/evidence")
     async def recorded_evidence(

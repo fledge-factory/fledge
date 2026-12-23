@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
+from uuid import UUID
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
@@ -22,12 +23,16 @@ from fledge.engine import Failed, PendingCall, Succeeded, step, workflow
 from fledge.evidence import (
     Evidence,
     Fields,
+    Image,
     Items,
     Note,
     Outline,
+    Pictures,
+    Recorded,
     RequiredEvidence,
     Tag,
     Text,
+    map_images,
     markdown,
     outline,
 )
@@ -285,6 +290,7 @@ def test_evidence_with_nothing_recorded_has_no_markdown() -> None:
     ("value", "expected"),
     [
         (Note("**Works.**"), "**Works.**"),
+        (Note("Works.", []), "Works."),
         (Tree("leaf"), "**label:** leaf\n\n**branches:**\n\nnone"),
         (
             PolicyReview(Finding("pass", "fine"), Finding("fail", "a\nb")),
@@ -338,6 +344,58 @@ def test_outline_lays_a_value_out_by_its_type() -> None:
             ("either", Text("0")),
         ]
     )
+
+
+@dataclass(frozen=True)
+class Screens:
+    before: Image
+    after: Image | None
+    others: dict[str, list[Image]]
+
+
+BEFORE, AFTER, OTHER = (UUID(int=n) for n in range(1, 4))
+
+
+def test_images_are_told_from_text_by_their_type() -> None:
+    schema = TypeAdapter(Screens).json_schema()
+    paths: JsonValue = {
+        "before": "a.png",
+        "after": None,
+        "others": {"b.png": ["c.png"]},
+    }
+
+    replaced = map_images(paths, schema, lambda path: f"uploaded {path}")
+
+    assert replaced == {
+        "before": "uploaded a.png",
+        "after": None,
+        "others": {"b.png": ["uploaded c.png"]},
+    }
+
+
+def test_outline_and_markdown_show_images() -> None:
+    value = Screens(Image(BEFORE), Image(AFTER), {"other": [Image(OTHER)]})
+
+    node = laid_out(value)
+
+    assert node == Fields(
+        [
+            ("before", Pictures([str(BEFORE)])),
+            ("after", Pictures([str(AFTER)])),
+            ("others", Fields([("other", Pictures([str(OTHER)]))])),
+        ]
+    )
+    assert markdown(node).startswith("**before:** *(an image, shown in Fledge)*")
+    assert markdown(laid_out(Note("Done.", [Image(BEFORE)]))) == (
+        "Done.\n\n*(an image, shown in Fledge)*"
+    )
+
+
+def test_an_image_reaches_the_workflow_as_the_id_of_its_copy() -> None:
+    demo = Evidence("Demo", Note)
+    demo.recorded = Recorded({"body": "Done.", "images": [str(BEFORE)]}, "c" * 40)
+
+    assert demo.latest() == Note("Done.", [Image(BEFORE)])
 
 
 def test_outline_follows_a_type_that_contains_itself() -> None:

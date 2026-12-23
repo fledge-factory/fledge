@@ -5,14 +5,51 @@ it on the run page, and the workflow reads it with `latest`.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, Self
+from uuid import UUID
 
-from pydantic import JsonValue, TypeAdapter
+from pydantic import GetCoreSchemaHandler, JsonValue, TypeAdapter
+from pydantic_core import core_schema
 
 from fledge import engine
 from fledge.tools import RecordedEvidence, Tool, ToolResult
+
+IMAGE_FORMAT = "fledge-image"
+"""Marks an Image in the JSON Schema of the type that has it."""
+
+
+@dataclass(frozen=True)
+class Image:
+    """A field of evidence that is a picture, such as a screenshot.
+
+    The agent gives the path of a PNG, JPEG or WebP file. Fledge keeps a copy
+    and shows it on the run page.
+    """
+
+    id: UUID
+    """Names the copy."""
+
+    @classmethod
+    def __get_pydantic_core_schema__(
+        cls, source: type[Self], handler: GetCoreSchemaHandler
+    ) -> core_schema.CoreSchema:
+        del source, handler
+        return core_schema.no_info_after_validator_function(
+            lambda text: cls(UUID(text)),
+            core_schema.str_schema(
+                metadata={
+                    "pydantic_js_updates": {
+                        "format": IMAGE_FORMAT,
+                        "description": "Path of a PNG, JPEG or WebP file.",
+                    }
+                }
+            ),
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                lambda image: str(image.id), return_schema=core_schema.str_schema()
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -21,6 +58,7 @@ class Note:
 
     body: str
     """Markdown."""
+    images: list[Image] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -174,6 +212,13 @@ class Text:
 
 
 @dataclass(frozen=True)
+class Pictures:
+    """An Image, or a list of them."""
+
+    ids: Sequence[str]
+
+
+@dataclass(frozen=True)
 class Items:
     items: "Sequence[Outline]"
 
@@ -182,13 +227,15 @@ class Items:
 class Fields:
     fields: "Sequence[tuple[str, Outline]]"
 
-    def only_text(self) -> Text | None:
-        """The text of an object that is nothing else, which needs no label."""
-        match self.fields:
-            case [(_, Text() as text)]:
-                return text
-            case _:
-                return None
+    def captioned(self) -> tuple[Text, list[Pictures]] | None:
+        """The parts of an object that is one text and any pictures, such as a
+        Note, which need no labels."""
+        parts = [part for _, part in self.fields]
+        texts = [part for part in parts if isinstance(part, Text)]
+        pictures = [part for part in parts if isinstance(part, Pictures)]
+        if len(texts) == 1 and len(texts) + len(pictures) == len(parts):
+            return texts[0], pictures
+        return None
 
     def tagged_text(self) -> tuple[Tag, Text] | None:
         """The parts of an object that is one tag and one text, such as a
@@ -200,7 +247,7 @@ class Fields:
                 return None
 
 
-type Outline = Tag | Text | Items | Fields
+type Outline = Tag | Text | Pictures | Items | Fields
 """How a recorded value is laid out, whatever it is shown in."""
 
 
@@ -214,14 +261,11 @@ def _outline(
     value: JsonValue, schema: JsonValue, definitions: Mapping[str, JsonValue]
 ) -> Outline:
     described = _describing(value, schema, definitions)
-    if value is None:
-        return Text("none")
-    if isinstance(value, bool):
-        return Tag("yes" if value else "no")
-    if "enum" in described or "const" in described:
-        return Tag(str(value))
     if isinstance(value, list):
-        return Items([_outline(v, described.get("items"), definitions) for v in value])
+        of = described.get("items")
+        if _describing("", of, definitions).get("format") == IMAGE_FORMAT:
+            return Pictures([str(item) for item in value])
+        return Items([_outline(item, of, definitions) for item in value])
     if isinstance(value, dict):
         properties = described.get("properties")
         if not isinstance(properties, dict):
@@ -233,6 +277,20 @@ def _outline(
                 if name in value
             ]
         )
+    return _outline_scalar(value, described)
+
+
+def _outline_scalar(
+    value: JsonValue, described: Mapping[str, JsonValue]
+) -> Tag | Text | Pictures:
+    if value is None:
+        return Text("none")
+    if isinstance(value, bool):
+        return Tag("yes" if value else "no")
+    if described.get("format") == IMAGE_FORMAT:
+        return Pictures([str(value)])
+    if "enum" in described or "const" in described:
+        return Tag(str(value))
     return Text(str(value))
 
 
@@ -257,18 +315,45 @@ def _describing(
     return schema
 
 
+def map_images(
+    value: JsonValue, schema: dict[str, JsonValue], replace: Callable[[str], str]
+) -> JsonValue:
+    """`value` with `replace` applied to each string that `schema` says is an Image."""
+    definitions = schema.get("$defs")
+    named = definitions if isinstance(definitions, dict) else {}
+
+    def walk(value: JsonValue, schema: JsonValue) -> JsonValue:
+        described = _describing(value, schema, named)
+        if isinstance(value, str) and described.get("format") == IMAGE_FORMAT:
+            return replace(value)
+        if isinstance(value, list):
+            return [walk(item, described.get("items")) for item in value]
+        if isinstance(value, dict):
+            properties = described.get("properties")
+            of = properties if isinstance(properties, dict) else {}
+            other = described.get("additionalProperties")
+            return {key: walk(item, of.get(key, other)) for key, item in value.items()}
+        return value
+
+    return walk(value, schema)
+
+
 def markdown(node: Outline) -> str:
     match node:
         case Tag(text):
             return f"`{text}`"
         case Text(text):
             return text
+        case Pictures(ids):
+            return "\n\n".join("*(an image, shown in Fledge)*" for _ in ids) or "none"
         case Items(items):
             return "\n".join(_bullet(markdown(item)) for item in items) or "none"
         case Fields(fields):
-            only = node.only_text()
-            if only is not None:
-                return only.text
+            captioned = node.captioned()
+            if captioned is not None:
+                text, pictures = captioned
+                shown = [markdown(one) for one in pictures if one.ids]
+                return "\n\n".join([text.text, *shown])
             return "\n\n".join(_labelled(name, value) for name, value in fields)
 
 

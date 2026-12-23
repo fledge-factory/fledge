@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -126,12 +127,14 @@ async def test_a_step_is_told_the_last_version_it_recorded_of_each_name(
     await record(client, step, "record_review", review)
 
     assert await settle(client, step) == {
-        "Demo": {"body": "second try"},
+        "Demo": {"body": "second try", "images": []},
         "Review": review,
     }
     later = "9" * 40
     await record(client, step, "record_demo", {"body": "after guidance"})
-    assert await settle(client, step, later) == {"Demo": {"body": "after guidance"}}
+    assert await settle(client, step, later) == {
+        "Demo": {"body": "after guidance", "images": []}
+    }
 
     versions = await store.list_evidence(run.id)
     assert [(v.name, v.commit) for v in versions] == [
@@ -191,6 +194,46 @@ async def test_the_run_page_folds_away_all_but_the_newest_version(
         assert "newest" in newest
         assert "older" in first
         assert "oldest" in second
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+
+
+async def upload(
+    client: httpx.AsyncClient, step: CallRow, data: bytes
+) -> httpx.Response:
+    return await client.post(f"/internal/step-runs/{step.id}/images", content=data)
+
+
+async def test_the_run_page_shows_a_copy_of_an_image(
+    client: httpx.AsyncClient, store: Store, run: RunRow
+) -> None:
+    step = await turn(store, run, 0, DEMO.tool())
+    image_id = (await upload(client, step, PNG)).json()["id"]
+    await record(client, step, "record_demo", {"body": "Look.", "images": [image_id]})
+
+    path = f"/runs/{run.id}/images/{image_id}"
+    page = (await client.get(f"/runs/{run.id}")).text
+    image = await client.get(path)
+    elsewhere = await client.get(f"/runs/{uuid4()}/images/{image_id}")
+
+    assert f'<img src="{path}"' in page
+    assert (image.content, image.headers["content-type"]) == (PNG, "image/png")
+    assert image.headers["x-content-type-options"] == "nosniff"
+    assert elsewhere.status_code == 404
+
+
+async def test_an_image_the_page_should_not_show_is_refused(
+    client: httpx.AsyncClient, store: Store, run: RunRow
+) -> None:
+    step = await turn(store, run, 0, DEMO.tool())
+
+    script = await upload(client, step, b"<svg onload='alert(1)'/>")
+    large = await upload(client, step, PNG + bytes(10 * 1024 * 1024))
+
+    assert (script.status_code, large.status_code) == (415, 413)
+    assert "PNG, JPEG or WebP" in script.text
+    assert "up to 10 MB" in large.text
 
 
 PULL = "https://github.com/acme/api/pull/5"

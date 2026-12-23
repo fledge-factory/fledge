@@ -29,6 +29,7 @@ from fledge.wire import (
     EvidenceIn,
     EvidenceOut,
     EvidencePostIn,
+    ImageOut,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -120,6 +121,12 @@ class ControlPlane:
     def record_evidence_post(self, name: str, pull_request_url: str) -> None:
         body = EvidencePostIn(name=name, pull_request_url=pull_request_url)
         self._request("POST", "/evidence/posts", body.model_dump())
+
+    def upload_image(self, path: Path) -> UUID:
+        """Copy an image to the control plane, and return the copy's id."""
+        response = self._client.post(f"{self._base}/images", content=path.read_bytes())
+        response.raise_for_status()
+        return ImageOut.model_validate(response.json()).id
 
     def call_tool(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallOut:
         """Ask the control plane to run one of the tools this step's turn was given."""
