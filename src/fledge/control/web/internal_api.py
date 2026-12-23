@@ -18,6 +18,7 @@ from fledge.wire import (
     EventsIn,
     EvidenceIn,
     EvidenceOut,
+    EvidencePostIn,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -62,9 +63,34 @@ def _step_run_auth(store: Store) -> Callable[..., Awaitable[CallRow]]:
     return authorized_step_run
 
 
-def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handler per endpoint
+def _evidence_routes(
+    store: Store,
+    authorized_step_run: Callable[..., Awaitable[CallRow]],
+) -> APIRouter:
+    router = APIRouter()
+
+    @router.post("/evidence")
+    async def recorded_evidence(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)], body: EvidenceIn
+    ) -> EvidenceOut:
+        return EvidenceOut(values=await store.settle_evidence(step_run.id, body.commit))
+
+    @router.post("/evidence/posts", status_code=status.HTTP_204_NO_CONTENT)
+    async def record_evidence_post(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)],
+        body: EvidencePostIn,
+    ) -> None:
+        await store.record_evidence_post(
+            step_run.run_id, body.name, body.pull_request_url
+        )
+
+    return router
+
+
+def internal_routes(store: Store, public_url: str | None) -> APIRouter:  # noqa: C901 - one nested handler per endpoint
     router = APIRouter(prefix="/internal/step-runs/{step_run_id}")
     authorized_step_run = _step_run_auth(store)
+    router.include_router(_evidence_routes(store, authorized_step_run))
 
     @router.get("")
     async def context(
@@ -76,6 +102,8 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
         return StepRunContext(
             run_id=run.id,
             work=run.work,
+            workflow=run.workflow,
+            run_url=None if public_url is None else f"{public_url}/runs/{run.id}",
             function=step_run.function,
             args=step_run.args,
             workflow_files=await store.get_snapshot_files(run.snapshot_hash),
@@ -123,13 +151,9 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
         step_run: Annotated[CallRow, Depends(authorized_step_run)],
         body: PullRequestIn,
     ) -> None:
-        await store.record_pull_request(step_run.run_id, body.url, body.state)
-
-    @router.post("/evidence")
-    async def recorded_evidence(
-        step_run: Annotated[CallRow, Depends(authorized_step_run)], body: EvidenceIn
-    ) -> EvidenceOut:
-        return EvidenceOut(values=await store.settle_evidence(step_run.id, body.commit))
+        await store.record_pull_request(
+            step_run.run_id, body.url, body.state, body.head
+        )
 
     @router.post("/tools/call")
     async def call_tool(

@@ -309,6 +309,8 @@ async def test_internal_context_has_the_calls_function_and_arguments(
             "repo_url": "https://example.test/repo.git",
             "ref": "acme/api#1",
         },
+        "workflow": "ticket_to_pr",
+        "run_url": None,
         "function": "fledge.steps:run_turn",
         "args": {"agent": "implementer", "prompt": "Fix it"},
         "workflow_files": SNAPSHOT_FILES,
@@ -464,9 +466,9 @@ async def test_run_page_links_the_pull_requests_the_run_opened(
     step, token = await make_step(store, run, 0, "open")
     url = "https://github.com/acme/api/pull/7"
     for body in [
-        {"url": url, "state": "draft"},
-        {"url": url, "state": "open"},
-        {"url": "javascript:x", "state": "open"},
+        {"url": url, "state": "draft", "head": None},
+        {"url": url, "state": "open", "head": None},
+        {"url": "javascript:x", "state": "open", "head": None},
     ]:
         response = await client.post(
             f"/internal/step-runs/{step.id}/pull-requests",

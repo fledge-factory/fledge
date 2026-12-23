@@ -1,5 +1,6 @@
 """Response and request bodies of the public API, and how they are read from the store."""
 
+from collections.abc import Set
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from fledge.control.store import (
     CallStatus,
     EventKind,
+    EvidenceRow,
     InboxItem,
     RunRow,
     RunStatus,
@@ -91,6 +93,8 @@ class EvidenceOut(BaseModel):
     """JSON Schema of the type the value was collected as."""
     commit: str | None
     recorded_at: datetime
+    outdated: bool = False
+    """Whether a pull request it is posted to is now at another commit."""
 
 
 class RunDetail(BaseModel):
@@ -124,6 +128,13 @@ def inbox_item_out(guidance: InboxItem) -> InboxItemOut:
     )
 
 
+def _evidence(row: EvidenceRow, heads: Set[str]) -> EvidenceOut:
+    """`heads` are the latest commits of the pull requests it is posted to."""
+    out = EvidenceOut.model_validate(row)
+    known = row.commit is not None and bool(heads)
+    return out.model_copy(update={"outdated": known and row.commit not in heads})
+
+
 async def run_detail(store: Store, run_id: UUID) -> RunDetail:
     run = await store.get_run(run_id)
     if run is None:
@@ -131,6 +142,7 @@ async def run_detail(store: Store, run_id: UUID) -> RunDetail:
     # Branches of a run make calls at the same time, so the calls are listed
     # in the order they started. Within a branch that is the call order.
     journal = sorted(await store.list_journal(run_id), key=lambda c: c.started_at)
+    heads = await store.list_posted_heads(run_id)
     return RunDetail(
         run=RunOut.model_validate(run),
         pull_requests=[
@@ -140,7 +152,8 @@ async def run_detail(store: Store, run_id: UUID) -> RunDetail:
         calls=[CallOut.model_validate(c) for c in journal],
         inbox=[inbox_item_out(g) for g in await store.list_inbox(run_id)],
         evidence=[
-            EvidenceOut.model_validate(e) for e in await store.list_evidence(run_id)
+            _evidence(row, heads.get(row.name, set()))
+            for row in await store.list_evidence(run_id)
         ],
     )
 

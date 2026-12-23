@@ -178,8 +178,9 @@ class WaitContext:
     body took to act on the feedback."""
     record_merge: Callable[[datetime], None]
     """Call with when the run's pull request merged, to record it on the run."""
-    record_pull_request: Callable[[str, PullRequestState], None]
-    """Call with a pull request's URL and state, to record it on the run."""
+    record_pull_request: Callable[[str, PullRequestState, str], None]
+    """Call with a pull request's URL, state and latest commit, to record it on
+    the run."""
 
 
 @dataclass(frozen=True)
@@ -196,7 +197,7 @@ class _WaitCheck:
         def poll(
             started_at: datetime,
             record_merge: Callable[[datetime], None],
-            record_pull_request: Callable[[str, PullRequestState], None],
+            record_pull_request: Callable[[str, PullRequestState, str], None],
         ) -> JsonValue:
             ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
             verdict = self.fn(ctx, *self.args, **self.kwargs)
@@ -248,7 +249,7 @@ def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> S
     def poll(
         started_at: datetime,
         record_merge: Callable[[datetime], None],
-        record_pull_request: Callable[[str, PullRequestState], None],
+        record_pull_request: Callable[[str, PullRequestState, str], None],
     ) -> JsonValue:
         del started_at, record_merge, record_pull_request
         heard = _heard(sources, since)

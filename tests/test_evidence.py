@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -16,8 +17,8 @@ from test_sessions import (
 )
 
 from fledge import tools
-from fledge.core import Run
-from fledge.engine import Failed, Succeeded, workflow
+from fledge.core import Run, StepContext
+from fledge.engine import Failed, PendingCall, Succeeded, step, workflow
 from fledge.evidence import (
     Evidence,
     Fields,
@@ -27,6 +28,7 @@ from fledge.evidence import (
     RequiredEvidence,
     Tag,
     Text,
+    markdown,
     outline,
 )
 from fledge.tools import Tool
@@ -213,6 +215,101 @@ class Everything:
     findings: dict[str, Finding]
     link: str | None = None
     either: int | str = 0
+
+
+@dataclass(frozen=True)
+class FakeDestination:
+    """Posts in a step, as a pull request does."""
+
+    def post_evidence(self, name: str, body: str, commit: str) -> None:
+        posted(name, body, commit)
+
+
+@step
+def posted(ctx: StepContext, name: str, body: str, commit: str) -> None:
+    raise NotImplementedError
+
+
+def posts(calls: Sequence[PendingCall]) -> list[JsonValue]:
+    return [
+        "turn" if call.name == "fixer" else str(call.args["body"]) for call in calls
+    ]
+
+
+def test_evidence_is_posted_at_once_and_after_each_turn_that_records_it() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        demo = session.collect("Demo")
+        session.prompt("fix the bug")
+        demo.post_to(FakeDestination())
+        session.prompt("answer a question")
+        session.prompt("add a test")
+
+    outcome, calls = drive(
+        flow,
+        [
+            recorded({"body": "one"}, "Demo"),
+            None,
+            turn("answered"),
+            recorded({"body": "two"}, "Demo"),
+            None,
+        ],
+    )
+
+    assert outcome == Succeeded()
+    assert posts(calls) == ["turn", "one", "turn", "turn", "two"]
+    assert calls[1].args["commit"] == "c" * 40
+
+
+def test_evidence_not_recorded_yet_is_posted_by_the_turn_that_records_it() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.collect("Demo").post_to(FakeDestination())
+        session.prompt("fix the bug")
+
+    _, calls = drive(flow, [recorded({"body": "one"}, "Demo"), None])
+
+    assert posts(calls) == ["turn", "one"]
+
+
+def test_evidence_with_nothing_recorded_has_no_markdown() -> None:
+    with pytest.raises(LookupError, match="no turn has recorded 'Demo' yet"):
+        Evidence("Demo", Note).markdown()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (Note("**Works.**"), "**Works.**"),
+        (Tree("leaf"), "**label:** leaf\n\n**branches:**\n\nnone"),
+        (
+            PolicyReview(Finding("pass", "fine"), Finding("fail", "a\nb")),
+            "**security:** `pass` fine\n\n**architecture:** `fail` a\nb",
+        ),
+    ],
+)
+def test_markdown_labels_each_field(value: object, expected: str) -> None:
+    assert markdown(laid_out(value)) == expected
+
+
+def test_markdown_puts_lists_and_long_text_under_their_label() -> None:
+    value = Everything(
+        "reproduced", True, 3, ["open", "click\ntwice"], {"a": Finding("fail", "bad")}
+    )
+
+    assert markdown(laid_out(value)) == (
+        "**result:** `reproduced`\n\n"
+        "**ready:** `yes`\n\n"
+        "**count:** 3\n\n"
+        "**steps:**\n\n- open\n- click\n  twice\n\n"
+        "**findings:**\n\n- **a:** `fail` bad\n\n"
+        "**link:** none\n\n"
+        "**either:** 0"
+    )
 
 
 def laid_out(value: object) -> Outline:
