@@ -162,8 +162,8 @@ button.danger { background: var(--tint-red); }
 .evidence-fields ul { margin: 0; padding-left: 18px; }
 .evidence-text { padding: 12px 14px; }
 .outdated { margin-left: 10px; background: var(--tint-yellow); vertical-align: middle; }
-.picture { display: block; margin-top: 8px; }
-.picture img { display: block; max-width: 100%; max-height: 28rem; border: 1px solid var(--line); border-radius: var(--radius); }
+.picture { display: inline-block; vertical-align: top; margin: 8px 8px 0 0; }
+.picture img { display: block; max-width: 100%; max-height: 20rem; border: 1px solid var(--line); border-radius: var(--radius); }
 .evidence .text { white-space: pre-wrap; }
 .tag { font: 12.5px var(--mono); border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 6px; }
 
