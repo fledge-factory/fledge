@@ -1,7 +1,6 @@
 """Tests against a real Docker-compatible daemon at DOCKER_HOST."""
 
 import gc
-import io
 import time
 import uuid
 import warnings
@@ -276,26 +275,19 @@ async def test_memory_limit_caps_the_step_container(
 
 
 SERVICE_PORT = 8080
-# Services have no command of their own, so the test service image runs the
-# script in its environment, the way SCRIPT_COMMAND does for steps.
-SERVICE_DOCKERFILE = f"""\
-FROM {IMAGE}
-CMD ["sh", "-c", "eval \\"$SERVICE_SCRIPT\\""]
-"""
 
 
-@pytest.fixture(scope="module")
-def service_image(client: docker.DockerClient) -> Iterator[str]:
-    tag = f"fledge-test-service:{uuid.uuid4().hex[:12]}"
-    client.images.build(fileobj=io.BytesIO(SERVICE_DOCKERFILE.encode()), tag=tag)
-    yield tag
-    client.images.remove(tag, force=True)
+def tcp_command(body: str) -> list[str]:
+    """Sends `body` to every TCP connection on SERVICE_PORT."""
+    return [
+        "sh",
+        "-c",
+        f"while true; do echo {body} | nc -l -p {SERVICE_PORT}; done",
+    ]
 
 
-def tcp_service(name: str, image: str, body: str) -> Service:
-    """A service sending `body` to every TCP connection on SERVICE_PORT."""
-    script = f"while true; do echo {body} | nc -l -p {SERVICE_PORT}; done"
-    return Service(name=name, image=image, env={"SERVICE_SCRIPT": script})
+def tcp_service(name: str, body: str) -> Service:
+    return Service(name=name, image=IMAGE, command=tcp_command(body))
 
 
 def fetch_script(host: str, expected: str) -> str:
@@ -317,14 +309,14 @@ def step_labelled(client: docker.DockerClient, step_run_id: uuid.UUID) -> list[s
 
 @pytest.mark.anyio
 async def test_step_reaches_its_service_by_name(
-    runner: DockerRunner, client: docker.DockerClient, ids: Tracker, service_image: str
+    runner: DockerRunner, client: docker.DockerClient, ids: Tracker
 ) -> None:
     run_id = ids.run_id()
     await runner.create_workspace(run_id)
     step_run_id = ids.step_run_id()
     step = replace(
         spec(run_id, step_run_id, fetch_script("web", "hello")),
-        services=[tcp_service("web", service_image, "hello")],
+        services=[tcp_service("web", "hello")],
     )
 
     await runner.start_step(step)
@@ -338,15 +330,13 @@ async def test_service_name_beats_a_same_named_container_on_the_main_network(
     runner: DockerRunner,
     client: docker.DockerClient,
     ids: Tracker,
-    service_image: str,
     network: str,
 ) -> None:
     shared_name = f"fledge-test-svc-{uuid.uuid4().hex[:12]}"
-    decoy_service = tcp_service(shared_name, service_image, "decoy")
     decoy = client.containers.run(
-        service_image,
+        IMAGE,
+        tcp_command("decoy"),
         name=shared_name,
-        environment=dict(decoy_service.env),
         network=network,
         detach=True,
     )
@@ -362,7 +352,7 @@ async def test_service_name_beats_a_same_named_container_on_the_main_network(
         await runner.start_step(
             replace(
                 spec(run_id, with_service, fetch_script(shared_name, "mine")),
-                services=[tcp_service(shared_name, service_image, "mine")],
+                services=[tcp_service(shared_name, "mine")],
             )
         )
         await wait_for_state(runner, with_service, ContainerState.EXITED)
@@ -374,7 +364,7 @@ async def test_service_name_beats_a_same_named_container_on_the_main_network(
 
 @pytest.mark.anyio
 async def test_stop_step_removes_the_step_its_services_and_its_network(
-    runner: DockerRunner, client: docker.DockerClient, ids: Tracker, service_image: str
+    runner: DockerRunner, client: docker.DockerClient, ids: Tracker
 ) -> None:
     run_id = ids.run_id()
     await runner.create_workspace(run_id)
@@ -382,8 +372,8 @@ async def test_stop_step_removes_the_step_its_services_and_its_network(
     step = replace(
         spec(run_id, step_run_id, "sleep 300"),
         services=[
-            tcp_service("first", service_image, "one"),
-            tcp_service("second", service_image, "two"),
+            tcp_service("first", "one"),
+            tcp_service("second", "two"),
         ],
     )
     await runner.start_step(step)
@@ -400,7 +390,7 @@ async def test_stop_step_removes_the_step_its_services_and_its_network(
 
 @pytest.mark.anyio
 async def test_stop_step_cleans_up_a_half_started_step_and_is_idempotent(
-    runner: DockerRunner, client: docker.DockerClient, ids: Tracker, service_image: str
+    runner: DockerRunner, client: docker.DockerClient, ids: Tracker
 ) -> None:
     run_id = ids.run_id()
     await runner.create_workspace(run_id)
@@ -408,7 +398,7 @@ async def test_stop_step_cleans_up_a_half_started_step_and_is_idempotent(
     step = replace(
         spec(run_id, step_run_id, "true"),
         services=[
-            tcp_service("good", service_image, "ok"),
+            tcp_service("good", "ok"),
             Service(name="broken", image="not a valid image reference"),
         ],
     )

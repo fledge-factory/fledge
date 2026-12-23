@@ -37,6 +37,8 @@ class Service:
 
     name: str
     image: str
+    command: Sequence[str] | None = None
+    """Runs instead of the image's own command."""
     env: Mapping[str, str] = field(default_factory=dict)
     ready_port: int | None = None
 
