@@ -14,6 +14,9 @@ from pydantic import GetCoreSchemaHandler, JsonValue, TypeAdapter
 from pydantic_core import core_schema
 
 from fledge import engine
+from fledge.core import Repo, StepContext
+from fledge.engine import step
+from fledge.git import git
 from fledge.tools import RecordedEvidence, Tool, ToolResult
 
 IMAGE_FORMAT = "fledge-image"
@@ -66,8 +69,8 @@ class Recorded:
     """The last version of some evidence that a turn recorded."""
 
     value: JsonValue
-    commit: str
-    """What was checked out when the turn ended."""
+    commit: str | None
+    """What was checked out when it was recorded, if it is about a repository."""
 
 
 @dataclass(frozen=True)
@@ -83,9 +86,9 @@ class Collected:
 class Destination(Protocol):
     """Somewhere evidence can be posted, such as a pull request."""
 
-    def post_evidence(self, name: str, body: str, commit: str) -> None:
+    def post_evidence(self, name: str, body: str, commit: str | None) -> None:
         """Show the Markdown `body` as the current version of `name`, about
-        `commit`, in place of the version posted before it."""
+        `commit` if there is one, in place of the version posted before it."""
         ...
 
 
@@ -165,6 +168,40 @@ class RequiredEvidence[T](Evidence[T]):
 
     def collected(self) -> Collected:
         return Collected(self.name, self.tool().name, required=True)
+
+
+@dataclass
+class WorkflowEvidence(Evidence[object]):
+    """What `evidence` returns."""
+
+    def record(self, value: object, repo: Repo | None = None) -> None:
+        """Record `value`, a dataclass or Pydantic model defined at module
+        level. With `repo`, it is about the commit checked out there."""
+        shape = type(value)
+        check_shape(shape)
+        self.shape = shape
+        adapter: TypeAdapter[object] = TypeAdapter(shape)
+        dumped = adapter.dump_python(value, mode="json", by_alias=True)
+        self.recorded = record_evidence(self.name, dumped, self._schema(), repo)
+        self.post()
+
+
+def evidence(name: str) -> WorkflowEvidence:
+    """Evidence called `name` that the workflow records itself, without an agent."""
+    return WorkflowEvidence(name, object)
+
+
+@step
+def record_evidence(
+    ctx: StepContext,
+    name: str,
+    value: JsonValue,
+    schema: dict[str, JsonValue],
+    repo: Repo | None,
+) -> Recorded:
+    commit = None if repo is None else git(repo.path, "rev-parse", "HEAD")
+    ctx.record_evidence(name, value, schema, commit)
+    return Recorded(value, commit)
 
 
 def slug(name: str) -> str:

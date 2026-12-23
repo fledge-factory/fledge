@@ -158,6 +158,60 @@ if not triage.actionable:
     return
 ```
 
+## Evidence
+
+Have an agent show its work: a demo of what it built, the steps that reproduce
+a bug, the results of a review. Collect it on a session, and the agent gets a
+tool to record it with:
+
+```python
+@dataclass(frozen=True)
+class Reproduction:
+    result: Literal["reproduced", "not reproduced"]
+    steps: list[str]
+    screenshot: Image | None = None
+
+
+session = investigator.session(repo)
+reproduction = session.collect("Reproduction", Reproduction, required=True)
+session.prompt(REPRODUCE.format(work=run.work))
+
+if reproduction.latest().result == "reproduced":
+    implementer.prompt(FIX + reproduction.markdown(), repo)
+```
+
+The fields are yours to choose, and so is what the workflow does with them.
+Each version is shown on the run page. For free-form evidence leave the type
+out, and the agent records Markdown and images.
+
+With `required=True` every `prompt` and every round of `run` ends with a new
+version. The agent is reminded if it leaves it out, and the turn fails if it
+still does.
+
+Show evidence on a pull request with `post_to`:
+
+```python
+demo = session.collect("Demo", required=True)
+session.prompt(IMPLEMENT.format(work=run.work))
+
+pr = open_pull_request(session)
+demo.post_to(pr)
+session.connect(pr)
+session.run(until=merged(pr), max_rounds=20)
+```
+
+The pull request gets one comment with the latest version, updated after each
+turn that records a new one. When commits are pushed after the evidence was
+recorded, the run page marks it as outdated.
+
+| Call | What it does |
+| --- | --- |
+| `session.collect(name, type=Note, required=False)` | Gives the agent a tool to record evidence. `type` is a dataclass or Pydantic model. Use `Image` for a field that is a picture: the agent gives the path of a PNG, JPEG or WebP file. |
+| `evidence(name)` | Evidence the workflow records itself, with `.record(value)` or, for evidence about a commit, `.record(value, repo)`. |
+| `.latest()` | The latest version, as its type. `None` if nothing is recorded and it is not required. |
+| `.markdown()` | The latest version as Markdown, for another agent's prompt. |
+| `.post_to(pr)` | Keeps a comment on the pull request up to date with the latest version. |
+
 ## Gates
 
 `until(check, max_rounds=n)` evaluates a check and yields its feedback until

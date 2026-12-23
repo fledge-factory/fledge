@@ -140,6 +140,15 @@ class FakeContext:
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        raise NotImplementedError
+
     def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
         raise NotImplementedError
 
@@ -847,6 +856,12 @@ def test_evidence_is_posted_in_one_comment_for_its_workflow_and_name(
     # The run page needs both to tell whether the evidence is outdated.
     assert ctx.heads == [SHA]
     assert ctx.posts == [("Policy review", url)]
+
+
+def test_evidence_about_no_commit_names_none(repo: Repo) -> None:
+    comment = pulls.evidence_comment(pull_request(repo), "Risk", "low", None, None)
+
+    assert comment == "### Risk\n\nlow"
 
 
 def test_evidence_too_long_for_a_comment_is_cut_short(repo: Repo) -> None:

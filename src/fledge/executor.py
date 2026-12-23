@@ -29,6 +29,7 @@ from fledge.wire import (
     EvidenceIn,
     EvidenceOut,
     EvidencePostIn,
+    EvidenceValueIn,
     ImageOut,
     InboxClaim,
     InboxClaimIn,
@@ -113,6 +114,18 @@ class ControlPlane:
         body = PullRequestIn(url=url, state=state, head=head)
         self._request("POST", "/pull-requests", body.model_dump(mode="json"))
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        body = EvidenceValueIn(
+            name=name, value=value, value_schema=schema, commit=commit
+        )
+        self._request("POST", "/evidence/values", body.model_dump())
+
     def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
         body = EvidenceIn(commit=commit)
         response = self._request("POST", "/evidence", body.model_dump())
@@ -183,6 +196,15 @@ class ExecutorContext:
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)
+
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        self.control_plane.record_evidence(name, value, schema, commit)
 
     def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
         return self.control_plane.recorded_evidence(commit)

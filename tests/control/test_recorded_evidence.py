@@ -196,6 +196,29 @@ async def test_the_run_page_folds_away_all_but_the_newest_version(
         assert "oldest" in second
 
 
+@pytest.mark.parametrize("commit", [COMMIT, None])
+async def test_a_step_records_evidence_of_its_own(
+    client: httpx.AsyncClient, store: Store, run: RunRow, commit: str | None
+) -> None:
+    step = await turn(store, run, 0)
+
+    response = await client.post(
+        f"/internal/step-runs/{step.id}/evidence/values",
+        json={
+            "name": "Risk",
+            "value": FINE,
+            "value_schema": TypeAdapter(Finding).json_schema(),
+            "commit": commit,
+        },
+    )
+
+    assert response.status_code == 204
+    [version] = await store.list_evidence(run.id)
+    assert (version.name, version.value, version.commit) == ("Risk", FINE, commit)
+    page = (await client.get(f"/runs/{run.id}")).text
+    assert '<span class="tag">pass</span>' in page
+
+
 PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
 
 
