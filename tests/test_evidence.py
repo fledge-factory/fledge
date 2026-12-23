@@ -32,6 +32,7 @@ from fledge.evidence import (
     RequiredEvidence,
     Tag,
     Text,
+    evidence,
     map_images,
     markdown,
     outline,
@@ -226,12 +227,12 @@ class Everything:
 class FakeDestination:
     """Posts in a step, as a pull request does."""
 
-    def post_evidence(self, name: str, body: str, commit: str) -> None:
+    def post_evidence(self, name: str, body: str, commit: str | None) -> None:
         posted(name, body, commit)
 
 
 @step
-def posted(ctx: StepContext, name: str, body: str, commit: str) -> None:
+def posted(ctx: StepContext, name: str, body: str, commit: str | None) -> None:
     raise NotImplementedError
 
 
@@ -279,6 +280,28 @@ def test_evidence_not_recorded_yet_is_posted_by_the_turn_that_records_it() -> No
     _, calls = drive(flow, [recorded({"body": "one"}, "Demo"), None])
 
     assert posts(calls) == ["turn", "one"]
+
+
+def test_a_workflow_records_evidence_of_its_own() -> None:
+    fine = Finding("pass", "nothing new")
+    seen: list[object] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        seen.clear()
+        risk = evidence("Risk")
+        risk.post_to(FakeDestination())
+        risk.record(fine, REPO)
+        seen.append(risk.latest())
+
+    outcome, calls = drive(flow, [{"value": FINE, "commit": "c" * 40}, None])
+
+    assert outcome == Succeeded()
+    assert seen == [fine]
+    assert summary(calls) == [("record_evidence",), ("posted",)]
+    assert (calls[0].args["name"], calls[0].args["value"]) == ("Risk", FINE)
+    assert calls[1].args["body"] == "**result:** `pass`\n\n**reason:** nothing new"
 
 
 def test_evidence_with_nothing_recorded_has_no_markdown() -> None:

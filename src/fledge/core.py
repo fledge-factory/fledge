@@ -107,6 +107,16 @@ class StepContext(Protocol):
         """Add what one agent turn consumed to the run, against this step."""
         ...
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        """Record evidence from the step itself, about `commit` if there is one."""
+        ...
+
     def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
         """The last version of each piece of evidence recorded during this step
         since this was last called, by name. Marks them as being about `commit`."""

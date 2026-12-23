@@ -121,7 +121,7 @@ class PullRequest:
     def after_turn(self, session: Session) -> None:
         """Nothing: reading and answering a pull request does not push to it."""
 
-    def post_evidence(self, name: str, body: str, commit: str) -> None:
+    def post_evidence(self, name: str, body: str, commit: str | None) -> None:
         post_evidence(self, name, body, commit)
 
     def tools(self, session: Session) -> Sequence[Tool]:
@@ -648,19 +648,22 @@ MAX_EVIDENCE_LENGTH = 60_000
 
 
 def evidence_comment(
-    pr: PullRequest, name: str, body: str, commit: str, run_url: str | None
+    pr: PullRequest, name: str, body: str, commit: str | None, run_url: str | None
 ) -> str:
     if len(body) > MAX_EVIDENCE_LENGTH:
         body = f"{body[:MAX_EVIDENCE_LENGTH]}\n\n(cut short to fit in a comment)"
-    footer = f"Recorded at [`{commit[:7]}`]({pr.url}/commits/{commit})"
+    footer: list[str] = []
+    if commit is not None:
+        footer.append(f"Recorded at [`{commit[:7]}`]({pr.url}/commits/{commit})")
     if run_url is not None:
-        footer += f" · [View in Fledge]({run_url}#evidence)"
-    return f"### {name}\n\n{body}\n\n<sub>{footer}</sub>"
+        footer.append(f"[View in Fledge]({run_url}#evidence)")
+    comment = f"### {name}\n\n{body}"
+    return f"{comment}\n\n<sub>{' · '.join(footer)}</sub>" if footer else comment
 
 
 @step
 def post_evidence(
-    ctx: StepContext, pr: PullRequest, name: str, body: str, commit: str
+    ctx: StepContext, pr: PullRequest, name: str, body: str, commit: str | None
 ) -> None:
     """Show the latest version of some evidence in one comment on the pull
     request, which later versions replace."""

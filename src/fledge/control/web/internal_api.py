@@ -19,6 +19,7 @@ from fledge.wire import (
     EvidenceIn,
     EvidenceOut,
     EvidencePostIn,
+    EvidenceValueIn,
     ImageOut,
     InboxClaim,
     InboxClaimIn,
@@ -110,6 +111,14 @@ def _evidence_routes(
         step_run: Annotated[CallRow, Depends(authorized_step_run)], body: EvidenceIn
     ) -> EvidenceOut:
         return EvidenceOut(values=await store.settle_evidence(step_run.id, body.commit))
+
+    @router.post("/evidence/values", status_code=status.HTTP_204_NO_CONTENT)
+    async def record_evidence(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)],
+        body: EvidenceValueIn,
+    ) -> None:
+        evidence = tools.RecordedEvidence(body.name, body.value, body.value_schema)
+        await store.record_evidence(step_run.run_id, step_run.id, evidence, body.commit)
 
     @router.post("/evidence/posts", status_code=status.HTTP_204_NO_CONTENT)
     async def record_evidence_post(

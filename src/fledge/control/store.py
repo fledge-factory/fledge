@@ -139,7 +139,8 @@ class EvidenceRow:
     schema: dict[str, JsonValue]
     """JSON Schema of the type the value was collected as."""
     commit: str | None
-    """What was checked out when the agent that recorded it yielded. None until then."""
+    """What was checked out when the agent that recorded it yielded.
+    None until then, and for evidence that is about no repository."""
     recorded_at: datetime
 
 
@@ -728,18 +729,23 @@ class Store:
             return await cur.fetchall()
 
     async def record_evidence(
-        self, run_id: UUID, call_id: UUID, evidence: RecordedEvidence
+        self,
+        run_id: UUID,
+        call_id: UUID,
+        evidence: RecordedEvidence,
+        commit: str | None = None,
     ) -> None:
         async with self._pool.connection() as conn:
             await conn.execute(
-                "INSERT INTO evidence (run_id, call_id, name, value, schema) "
-                "VALUES (%s, %s, %s, %s, %s)",
+                "INSERT INTO evidence (run_id, call_id, name, value, schema, commit) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
                 (
                     run_id,
                     call_id,
                     evidence.name,
                     Json(evidence.value),
                     Json(evidence.schema),
+                    commit,
                 ),
             )
 

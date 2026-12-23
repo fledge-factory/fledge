@@ -9,6 +9,7 @@ Routes, all under the bearer token in STEP_TOKEN_ENV:
     POST /internal/step-runs/{id}/merged           body MergedIn
     POST /internal/step-runs/{id}/pull-requests    body PullRequestIn
     POST /internal/step-runs/{id}/evidence         body EvidenceIn, returns EvidenceOut
+    POST /internal/step-runs/{id}/evidence/values  body EvidenceValueIn
     POST /internal/step-runs/{id}/evidence/posts   body EvidencePostIn
     POST /internal/step-runs/{id}/images           body the image, returns ImageOut
     POST /internal/step-runs/{id}/tools/call       body ToolCallIn, returns ToolCallOut
@@ -101,6 +102,13 @@ class EvidenceIn(BaseModel):
 class EvidencePostIn(BaseModel):
     name: str
     pull_request_url: str
+
+
+class EvidenceValueIn(BaseModel):
+    name: str
+    value: JsonValue
+    value_schema: dict[str, JsonValue]
+    commit: str | None
 
 
 class ImageOut(BaseModel):
