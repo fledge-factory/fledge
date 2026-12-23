@@ -430,7 +430,8 @@ def test_run_turn_returns_what_the_agent_recorded_with_the_commit_it_ended_on(
     path = ctx.workspace / "repos" / "api"
     path.mkdir(parents=True)
     git(path, "init")
-    git(path, "commit", "--allow-empty", "--message", "one")
+    identity = ("-c", "user.name=Seeder", "-c", "user.email=seed@example.com")
+    git(path, *identity, "commit", "--allow-empty", "--message", "one")
     head = git(path, "rev-parse", "HEAD")
     ctx.evidence = {"Demo": {"body": "It works."}}
 
