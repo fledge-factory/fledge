@@ -16,6 +16,8 @@ from fledge.control.store import CallRow, Store, hash_token
 from fledge.harnesses import Usage
 from fledge.wire import (
     EventsIn,
+    EvidenceIn,
+    EvidenceOut,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -123,6 +125,12 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
     ) -> None:
         await store.record_pull_request(step_run.run_id, body.url, body.state)
 
+    @router.post("/evidence")
+    async def recorded_evidence(
+        step_run: Annotated[CallRow, Depends(authorized_step_run)], body: EvidenceIn
+    ) -> EvidenceOut:
+        return EvidenceOut(values=await store.settle_evidence(step_run.id, body.commit))
+
     @router.post("/tools/call")
     async def call_tool(
         step_run: Annotated[CallRow, Depends(authorized_step_run)], body: ToolCallIn
@@ -159,6 +167,8 @@ def internal_routes(store: Store) -> APIRouter:  # noqa: C901 - one nested handl
             error = f"{type(err).__name__}: {err}"
             await record(f"failed: {error}")
             return ToolCallOut(text=error, is_error=True)
+        if result.evidence is not None:
+            await store.record_evidence(step_run.run_id, step_run.id, result.evidence)
         await record(f"succeeded: {result.text}")
         return ToolCallOut(text=result.text)
 

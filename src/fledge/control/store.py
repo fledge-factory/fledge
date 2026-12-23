@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import sql
 from psycopg.rows import class_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import JsonValue, TypeAdapter
 
@@ -20,6 +20,7 @@ from fledge.control.web.workflow_metrics import WorkflowMetrics
 from fledge.core import PullRequestState, WorkItem
 from fledge.engine import CallKind
 from fledge.harnesses import Usage
+from fledge.tools import RecordedEvidence
 from fledge.triggers import Source
 
 if TYPE_CHECKING:
@@ -127,6 +128,22 @@ class UsageRow:
 
 
 @dataclass(frozen=True)
+class EvidenceRow:
+    """One version of some evidence."""
+
+    id: int
+    run_id: UUID
+    call_id: UUID
+    name: str
+    value: JsonValue
+    schema: dict[str, JsonValue]
+    """JSON Schema of the type the value was collected as."""
+    commit: str | None
+    """What was checked out when the turn that recorded it ended. None until then."""
+    recorded_at: datetime
+
+
+@dataclass(frozen=True)
 class InboxItem:
     id: UUID
     run_id: UUID
@@ -194,6 +211,7 @@ _CALL = _columns(CallRow)
 _EVENT = _columns(Event)
 _INBOX = _columns(InboxItem)
 _USAGE = _columns(UsageRow)
+_EVIDENCE = _columns(EvidenceRow)
 _PULL_REQUEST = _columns(PullRequestRow)
 _FILES = TypeAdapter(dict[str, str])
 
@@ -699,6 +717,52 @@ class Store:
                 sql.SQL(
                     "SELECT {} FROM usage WHERE run_id = %s ORDER BY at, id"
                 ).format(_USAGE),
+                (run_id,),
+            )
+            return await cur.fetchall()
+
+    async def record_evidence(
+        self, run_id: UUID, call_id: UUID, evidence: RecordedEvidence
+    ) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO evidence (run_id, call_id, name, value, schema) "
+                "VALUES (%s, %s, %s, %s, %s)",
+                (
+                    run_id,
+                    call_id,
+                    evidence.name,
+                    Json(evidence.value),
+                    Json(evidence.schema),
+                ),
+            )
+
+    async def settle_evidence(self, call_id: UUID, commit: str) -> dict[str, JsonValue]:
+        """Mark what the call recorded as being about `commit`, and return the
+        last value of each name."""
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(EvidenceRow)) as cur,
+        ):
+            await cur.execute(
+                sql.SQL(
+                    "UPDATE evidence SET commit = %s WHERE call_id = %s RETURNING {}"
+                ).format(_EVIDENCE),
+                (commit, call_id),
+            )
+            rows = sorted(await cur.fetchall(), key=lambda row: row.id)
+        return {row.name: row.value for row in rows}
+
+    async def list_evidence(self, run_id: UUID) -> list[EvidenceRow]:
+        """Every version, oldest first."""
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(EvidenceRow)) as cur,
+        ):
+            await cur.execute(
+                sql.SQL("SELECT {} FROM evidence WHERE run_id = %s ORDER BY id").format(
+                    _EVIDENCE
+                ),
                 (run_id,),
             )
             return await cur.fetchall()

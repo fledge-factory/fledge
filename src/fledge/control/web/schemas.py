@@ -5,7 +5,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from fledge.control.store import (
     CallStatus,
@@ -78,11 +78,28 @@ class PullRequestOut(BaseModel):
     state: PullRequestState
 
 
+class EvidenceOut(BaseModel):
+    """One version of some evidence."""
+
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+    id: int
+    call_id: UUID
+    name: str
+    value: JsonValue
+    value_schema: dict[str, JsonValue] = Field(alias="schema")
+    """JSON Schema of the type the value was collected as."""
+    commit: str | None
+    recorded_at: datetime
+
+
 class RunDetail(BaseModel):
     run: RunOut
     pull_requests: list[PullRequestOut]
     calls: list[CallOut]
     inbox: list[InboxItemOut]
+    evidence: list[EvidenceOut]
+    """Oldest first."""
 
 
 class EventOut(BaseModel):
@@ -122,6 +139,9 @@ async def run_detail(store: Store, run_id: UUID) -> RunDetail:
         ],
         calls=[CallOut.model_validate(c) for c in journal],
         inbox=[inbox_item_out(g) for g in await store.list_inbox(run_id)],
+        evidence=[
+            EvidenceOut.model_validate(e) for e in await store.list_evidence(run_id)
+        ],
     )
 
 

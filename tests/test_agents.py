@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +23,7 @@ from fledge.engine import (
     Workflow,
     workflow,
 )
+from fledge.git import git
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
 from fledge.tools import Tool
@@ -115,7 +116,7 @@ def turn_output(
     message: str,
     structured: JsonValue = None,
 ) -> dict[str, JsonValue]:
-    return {"message": message, "structured": structured}
+    return {"message": message, "structured": structured, "evidence": {}}
 
 
 def comment(body: str, handle: str = "web") -> Event:
@@ -185,6 +186,7 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "handles": [],
         "session": "implementer",
         "tools": [],
+        "evidence": [],
     }
 
 
@@ -283,9 +285,15 @@ class FakeContext:
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
     usages: list[tuple[str, Usage]] = field(default_factory=list)
+    evidence: dict[str, JsonValue] = field(default_factory=dict)
+    commits: list[str] = field(default_factory=list)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.usages.append((agent, usage))
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        self.commits.append(commit)
+        return self.evidence
 
     def record_merge(self, at: datetime) -> None:
         del at
@@ -323,6 +331,7 @@ def turn_args(
         "handles": [],
         "session": "dev",
         "tools": [],
+        "evidence": [],
     }
 
 
@@ -412,6 +421,27 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
         run_turn.execute(ctx, args)
 
     assert ctx.usages == [("dev", usage_of(1))]
+
+
+def test_run_turn_returns_what_the_agent_recorded_with_the_commit_it_ended_on(
+    ctx: FakeContext,
+) -> None:
+    args = turn_args(ctx.workspace, "start")
+    path = ctx.workspace / "repos" / "api"
+    path.mkdir(parents=True)
+    git(path, "init")
+    git(path, "commit", "--allow-empty", "--message", "one")
+    head = git(path, "rev-parse", "HEAD")
+    ctx.evidence = {"Demo": {"body": "It works."}}
+
+    without = run_turn.execute(ctx, args)
+    collected = run_turn.execute(ctx, args | {"evidence": ["Demo"]})
+
+    assert without == turn_output("done 1")
+    assert collected == turn_output("done 2") | {
+        "evidence": {"Demo": {"value": {"body": "It works."}, "commit": head}}
+    }
+    assert ctx.commits == [head]
 
 
 def tool_json(name: str, handle: str) -> JsonValue:

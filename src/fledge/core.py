@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from fledge.handles import Event
 from fledge.harnesses import Usage
 
@@ -93,6 +95,11 @@ class StepContext(Protocol):
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         """Add what one agent turn consumed to the run, against this step."""
+        ...
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        """The last version of each piece of evidence recorded during this
+        step, by name. Marks them as being about `commit`."""
         ...
 
     def record_merge(self, at: datetime) -> None:

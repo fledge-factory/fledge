@@ -24,6 +24,7 @@ def test_migrate_creates_schema_and_is_repeatable(database_url: str) -> None:
         "usage",
         "workflow_snapshots",
         "pull_requests",
+        "evidence",
     }
     assert expected <= tables
-    assert versions == (9,)
+    assert versions == (10,)

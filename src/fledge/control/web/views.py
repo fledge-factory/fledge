@@ -64,12 +64,14 @@ from fledge.control.web import run_metrics
 from fledge.control.web.schemas import (
     CallOut,
     EventOut,
+    EvidenceOut,
     InboxItemOut,
     PullRequestOut,
     RunDetail,
     RunOut,
 )
 from fledge.control.web.workflow_metrics import WINDOW_LABEL, WorkflowMetrics, tiles
+from fledge.evidence import Fields, Items, Outline, Tag, Text, outline
 
 HTMX_URL = "https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"
 HTMX_INTEGRITY = (
@@ -876,6 +878,75 @@ def _inbox_list(guidance: Sequence[InboxItemOut], *, oob: bool) -> Element:
     ]
 
 
+def _outline(node: Outline) -> Node:
+    match node:
+        case Tag(text):
+            return span(".tag")[text]
+        case Text(text):
+            return span(".text")[text]
+        case Items(items):
+            return ul[(li[_outline(item)] for item in items)] if items else "none"
+        case Fields(fields):
+            tagged = node.tagged_text()
+            if tagged is not None:
+                return [_outline(tagged[0]), " ", _outline(tagged[1])]
+            return _fields(fields)
+
+
+def _fields(fields: Sequence[tuple[str, Outline]]) -> Element:
+    return dl(".evidence-fields")[
+        ([dt[name], dd[_outline(value)]] for name, value in fields)
+    ]
+
+
+def _evidence_value(version: EvidenceOut) -> Node:
+    laid_out = outline(version.value, version.value_schema)
+    if isinstance(laid_out, Fields):
+        return _fields(laid_out.fields)
+    return _outline(laid_out)
+
+
+def _evidence_source(version: EvidenceOut, calls: Mapping[UUID, CallOut]) -> Element:
+    call = calls[version.call_id]
+    return span(".mono.muted")[
+        f"call {_call_ref(call)}, {call.name}",
+        f" · {version.commit[:7]}" if version.commit is not None else None,
+        " · ",
+        _time(version.recorded_at),
+    ]
+
+
+def _evidence_panel(
+    evidence: Sequence[EvidenceOut], calls: Sequence[CallOut], *, oob: bool
+) -> Element:
+    """The newest version of each name, with the versions before it folded away."""
+    by_id = {call.id: call for call in calls}
+    by_name: dict[str, list[EvidenceOut]] = {}
+    for version in evidence:
+        by_name.setdefault(version.name, []).insert(0, version)
+    return div("#evidence", hx_swap_oob="true" if oob else False)[
+        h2["Evidence"] if by_name else None,
+        (
+            section(".card.flush.evidence")[
+                div(".evidence-head")[
+                    span(".evidence-name")[name], _evidence_source(newest, by_id)
+                ],
+                _evidence_value(newest),
+                (
+                    # A version never changes, so the page keeps the element it
+                    # has, and with it whether a reader opened it.
+                    details(f"#evidence-{version.id}", hx_preserve=True)[
+                        summary["Earlier: ", _evidence_source(version, by_id)],
+                        _evidence_value(version),
+                    ]
+                    for version in earlier
+                ),
+            ]
+            for name, (newest, *earlier) in by_name.items()
+        ),
+    ]
+
+
 def _event_lines(events: Sequence[EventOut]) -> list[Element]:
     """Run events other than agent output, which belongs in the agent threads."""
     return [
@@ -922,6 +993,7 @@ def run_page(
             _run_status(run, view),
             p("#cancel-message.error"),
             run_metrics.breakdown(detail.calls, metrics),
+            _evidence_panel(detail.evidence, detail.calls, oob=False),
             div(".run-grid")[
                 nav(".agents-pane.card.flush", aria_label="Agents")[
                     h2["Agents"], _agent_list(turns, view, oob=False)
@@ -994,6 +1066,7 @@ def run_live(  # noqa: PLR0913 - one argument per thing the poll carries
             detail.calls, view, run_metrics.call_costs(metrics.usage), oob=True
         ),
         _inbox_list(detail.inbox, oob=True),
+        _evidence_panel(detail.evidence, detail.calls, oob=True),
         div(hx_swap_oob="beforeend:#events")[_event_lines(events)],
         updates,
     ]

@@ -20,6 +20,7 @@ from fledge.checks import (
 )
 from fledge.core import Repo
 from fledge.engine import RunStopped
+from fledge.evidence import Evidence, Note, check_shape
 from fledge.handles import Handle
 from fledge.tools import Tool
 
@@ -46,9 +47,28 @@ class Session:
     seen: dict[str, str] = field(default_factory=dict)
     """What a handle last showed the session, by the handle's key. A handle
     sets it from a step's result, and reads it to tell what is new."""
+    evidence: list[Evidence] = field(default_factory=list)
 
     def connect(self, *handles: Handle) -> None:
         self.handles.extend(handles)
+
+    @overload
+    def collect(self, name: str) -> Evidence[Note]: ...
+
+    @overload
+    def collect[T](self, name: str, shape: type[T]) -> Evidence[T]: ...
+
+    def collect(self, name: str, shape: type = Note) -> Evidence:
+        """Let the agent record evidence called `name`, from its next turn on.
+
+        `shape` is what it records: a dataclass or Pydantic model defined at
+        module level. Without one it records a Note. Every version is shown on
+        the run page.
+        """
+        check_shape(shape)
+        collected = Evidence(name, shape)
+        self.evidence.append(collected)
+        return collected
 
     @overload
     def prompt(self, prompt: str | Feedback) -> str: ...
@@ -69,7 +89,9 @@ class Session:
         """
         text = render_feedback(prompt) if isinstance(prompt, Feedback) else prompt
         schema = None if returns is None else TypeAdapter(returns).json_schema()
-        tools = self.tools()
+        tools = self._named_once(
+            [*self.tools(), *(evidence.tool() for evidence in self.evidence)]
+        )
         for handle in self.handles:
             handle.before_turn(self)
         output = self.agent.turn(
@@ -79,7 +101,10 @@ class Session:
             [handle.key for handle in self.handles],
             session=self.name,
             tools=tools,
+            evidence=[evidence.name for evidence in self.evidence],
         )
+        for evidence in self.evidence:
+            evidence.recorded = output.evidence.get(evidence.name, evidence.recorded)
         for handle in self.handles:
             handle.after_turn(self)
         if returns is None:
@@ -88,11 +113,15 @@ class Session:
 
     def tools(self) -> list[Tool]:
         """What the connected handles let the agent do in its next turn."""
-        tools = [tool for handle in self.handles for tool in handle.tools(self)]
+        return self._named_once(
+            [tool for handle in self.handles for tool in handle.tools(self)]
+        )
+
+    def _named_once(self, tools: list[Tool]) -> list[Tool]:
         names = [tool.name for tool in tools]
         if len(set(names)) != len(names):
             raise ValueError(
-                f"the handles of this session give two tools the same name: {names}"
+                f"this session gives its agent two tools the same name: {names}"
             )
         return tools
 

@@ -26,6 +26,8 @@ from fledge.wire import (
     WORKSPACE_PATH,
     EventIn,
     EventsIn,
+    EvidenceIn,
+    EvidenceOut,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -107,6 +109,11 @@ class ControlPlane:
         body = PullRequestIn(url=url, state=state)
         self._request("POST", "/pull-requests", body.model_dump(mode="json"))
 
+    def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
+        body = EvidenceIn(commit=commit)
+        response = self._request("POST", "/evidence", body.model_dump())
+        return EvidenceOut.model_validate(response.json()).values
+
     def call_tool(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallOut:
         """Ask the control plane to run one of the tools this step's turn was given."""
         body = ToolCallIn(name=name, arguments=arguments)
@@ -160,6 +167,9 @@ class ExecutorContext:
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)
+
+    def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
+        return self.control_plane.recorded_evidence(commit)
 
     def record_merge(self, at: datetime) -> None:
         self.control_plane.record_merge(at)

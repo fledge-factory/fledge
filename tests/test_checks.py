@@ -1,5 +1,5 @@
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -124,6 +124,9 @@ class FakeContext:
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        raise NotImplementedError
 
     def record_merge(self, at: datetime) -> None:
         del at

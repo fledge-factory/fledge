@@ -1,11 +1,12 @@
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import JsonValue
 
 from fledge.core import PullRequestState, WorkItem
 from fledge.git import GitError, clone_repo
@@ -87,6 +88,9 @@ class FakeContext:
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        raise NotImplementedError
 
     def record_merge(self, at: datetime) -> None:
         del at
