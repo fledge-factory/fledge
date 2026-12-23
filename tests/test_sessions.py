@@ -230,7 +230,7 @@ def test_the_final_message_goes_to_the_workflow_and_is_posted_nowhere() -> None:
 
 def poll_of(call: PendingCall) -> JsonValue:
     assert call.poll is not None
-    return call.poll(START, lambda at: None, lambda url, state: None)
+    return call.poll(START, lambda at: None, lambda url, state, head: None)
 
 
 def test_a_wait_reports_what_others_said_on_the_sessions_handles() -> None:

@@ -887,6 +887,9 @@ def _outline(node: Outline) -> Node:
         case Items(items):
             return ul[(li[_outline(item)] for item in items)] if items else "none"
         case Fields(fields):
+            only = node.only_text()
+            if only is not None:
+                return _outline(only)
             tagged = node.tagged_text()
             if tagged is not None:
                 return [_outline(tagged[0]), " ", _outline(tagged[1])]
@@ -901,9 +904,9 @@ def _fields(fields: Sequence[tuple[str, Outline]]) -> Element:
 
 def _evidence_value(version: EvidenceOut) -> Node:
     laid_out = outline(version.value, version.value_schema)
-    if isinstance(laid_out, Fields):
+    if isinstance(laid_out, Fields) and laid_out.only_text() is None:
         return _fields(laid_out.fields)
-    return _outline(laid_out)
+    return div(".evidence-text")[_outline(laid_out)]
 
 
 def _evidence_source(version: EvidenceOut, calls: Mapping[UUID, CallOut]) -> Element:
@@ -929,7 +932,11 @@ def _evidence_panel(
         (
             section(".card.flush.evidence")[
                 div(".evidence-head")[
-                    span(".evidence-name")[name], _evidence_source(newest, by_id)
+                    span(".evidence-name")[
+                        name,
+                        span(".tag.outdated")["outdated"] if newest.outdated else None,
+                    ],
+                    _evidence_source(newest, by_id),
                 ],
                 _evidence_value(newest),
                 (

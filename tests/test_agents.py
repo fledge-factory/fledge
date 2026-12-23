@@ -282,6 +282,8 @@ class FakeContext:
     claims: list[list[str]] = field(default_factory=list)
     work: WorkItem = WORK
     run_id: UUID = field(default_factory=uuid4)
+    workflow: str = "tickets"
+    run_url: str | None = None
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
     usages: list[tuple[str, Usage]] = field(default_factory=list)
@@ -295,11 +297,16 @@ class FakeContext:
         self.commits.append(commit)
         return self.evidence.pop(0)
 
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        raise NotImplementedError
+
     def record_merge(self, at: datetime) -> None:
         del at
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        del url, state
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        del url, state, head
 
     def log(self, message: str) -> None:
         self.logs.append(message)

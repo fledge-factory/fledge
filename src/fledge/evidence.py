@@ -6,7 +6,8 @@ it on the run page, and the workflow reads it with `latest`.
 
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Protocol
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -27,7 +28,7 @@ class Recorded:
     """The last version of some evidence that a turn recorded."""
 
     value: JsonValue
-    commit: str | None
+    commit: str
     """What was checked out when the turn ended."""
 
 
@@ -41,6 +42,15 @@ class Collected:
     required: bool
 
 
+class Destination(Protocol):
+    """Somewhere evidence can be posted, such as a pull request."""
+
+    def post_evidence(self, name: str, body: str, commit: str) -> None:
+        """Show the Markdown `body` as the current version of `name`, about
+        `commit`, in place of the version posted before it."""
+        ...
+
+
 @dataclass
 class Evidence[T]:
     """What `Session.collect` returns."""
@@ -48,12 +58,43 @@ class Evidence[T]:
     name: str
     shape: type[T]
     recorded: Recorded | None = None
+    destinations: list[Destination] = field(default_factory=list)
 
     def latest(self) -> T | None:
         """What the agent recorded last in the session's turns so far, or None."""
         if self.recorded is None:
             return None
         return TypeAdapter(self.shape).validate_python(self.recorded.value)
+
+    def markdown(self) -> str:
+        """The latest version as Markdown, to put in another agent's prompt.
+
+        Raises LookupError if nothing has been recorded.
+        """
+        return markdown(outline(self._recorded().value, self._schema()))
+
+    def post_to(self, destination: Destination) -> None:
+        """Post the latest version to `destination`, and each later one after
+        the turn that records it. The run page marks a version as outdated
+        when the pull request has moved on from its commit."""
+        self.destinations.append(destination)
+        if self.recorded is not None:
+            self._post(destination)
+
+    def post(self) -> None:
+        for destination in self.destinations:
+            self._post(destination)
+
+    def _post(self, destination: Destination) -> None:
+        destination.post_evidence(self.name, self.markdown(), self._recorded().commit)
+
+    def _recorded(self) -> Recorded:
+        if self.recorded is None:
+            raise LookupError(f"no turn has recorded {self.name!r} yet")
+        return self.recorded
+
+    def _schema(self) -> dict[str, JsonValue]:
+        return TypeAdapter(self.shape).json_schema()
 
     def collected(self) -> Collected:
         return Collected(self.name, self.tool().name, required=False)
@@ -66,9 +107,9 @@ class Evidence[T]:
                 f"Record {self.name!r}, evidence of what you did or found, for "
                 "the people following this work. Recording it again adds a "
                 "newer version. Commit your changes first: the evidence is "
-                "shown with the commit it is about."
+                "shown with the commit it is about. Text can be Markdown."
             ),
-            input_schema=TypeAdapter(self.shape).json_schema(),
+            input_schema=self._schema(),
             handle=f"evidence:{self.name}",
             function=engine.ref(record_tool),
             bound={"name": self.name, "shape": engine.ref(self.shape)},
@@ -82,10 +123,7 @@ class RequiredEvidence[T](Evidence[T]):
 
     def latest(self) -> T:
         """What the agent recorded last. Raises LookupError before the first turn."""
-        latest = super().latest()
-        if latest is None:
-            raise LookupError(f"no turn has recorded {self.name!r} yet")
-        return latest
+        return TypeAdapter(self.shape).validate_python(self._recorded().value)
 
     def collected(self) -> Collected:
         return Collected(self.name, self.tool().name, required=True)
@@ -143,6 +181,14 @@ class Items:
 @dataclass(frozen=True)
 class Fields:
     fields: "Sequence[tuple[str, Outline]]"
+
+    def only_text(self) -> Text | None:
+        """The text of an object that is nothing else, which needs no label."""
+        match self.fields:
+            case [(_, Text() as text)]:
+                return text
+            case _:
+                return None
 
     def tagged_text(self) -> tuple[Tag, Text] | None:
         """The parts of an object that is one tag and one text, such as a
@@ -209,3 +255,36 @@ def _describing(
         others = [option for option in options if option != {"type": "null"}]
         return _describing(value, others[0], definitions) if len(others) == 1 else {}
     return schema
+
+
+def markdown(node: Outline) -> str:
+    match node:
+        case Tag(text):
+            return f"`{text}`"
+        case Text(text):
+            return text
+        case Items(items):
+            return "\n".join(_bullet(markdown(item)) for item in items) or "none"
+        case Fields(fields):
+            only = node.only_text()
+            if only is not None:
+                return only.text
+            return "\n\n".join(_labelled(name, value) for name, value in fields)
+
+
+def _labelled(name: str, value: Outline) -> str:
+    tagged = value.tagged_text() if isinstance(value, Fields) else None
+    if tagged is not None:
+        tag, text = tagged
+        return f"**{name}:** {markdown(tag)} {text.text}"
+    if isinstance(value, Fields):
+        nested = [_bullet(_labelled(name, part)) for name, part in value.fields]
+        return "\n".join([f"**{name}:**", "", *nested])
+    body = markdown(value)
+    # A list, a code block or a table has to start on a line of its own.
+    separator = "\n\n" if isinstance(value, Items) or "\n" in body else " "
+    return f"**{name}:**{separator}{body}"
+
+
+def _bullet(body: str) -> str:
+    return "- " + body.replace("\n", "\n  ")

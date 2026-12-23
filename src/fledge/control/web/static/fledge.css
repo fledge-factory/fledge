@@ -160,6 +160,8 @@ button.danger { background: var(--tint-red); }
 .evidence-fields .evidence-fields { padding: 0; }
 .evidence-fields dt { font-size: 12.5px; text-transform: none; letter-spacing: 0; overflow-wrap: anywhere; }
 .evidence-fields ul { margin: 0; padding-left: 18px; }
+.evidence-text { padding: 12px 14px; }
+.outdated { margin-left: 10px; background: var(--tint-yellow); vertical-align: middle; }
 .evidence .text { white-space: pre-wrap; }
 .tag { font: 12.5px var(--mono); border: 1.5px solid var(--ink); border-radius: 4px; padding: 0 6px; }
 

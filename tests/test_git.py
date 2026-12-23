@@ -74,6 +74,8 @@ class FakeContext:
         )
     )
     run_id: UUID = field(default_factory=uuid4)
+    workflow: str = "tickets"
+    run_url: str | None = None
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
 
@@ -92,11 +94,16 @@ class FakeContext:
     def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
         raise NotImplementedError
 
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        raise NotImplementedError
+
     def record_merge(self, at: datetime) -> None:
         del at
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        del url, state
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        del url, state, head
 
 
 @pytest.mark.parametrize(

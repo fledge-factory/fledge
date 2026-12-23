@@ -9,6 +9,7 @@ Routes, all under the bearer token in STEP_TOKEN_ENV:
     POST /internal/step-runs/{id}/merged           body MergedIn
     POST /internal/step-runs/{id}/pull-requests    body PullRequestIn
     POST /internal/step-runs/{id}/evidence         body EvidenceIn, returns EvidenceOut
+    POST /internal/step-runs/{id}/evidence/posts   body EvidencePostIn
     POST /internal/step-runs/{id}/tools/call       body ToolCallIn, returns ToolCallOut
 """
 
@@ -35,6 +36,9 @@ WORKSPACE_PATH = "/workspace"
 class StepRunContext(BaseModel):
     run_id: UUID
     work: WorkItem
+    workflow: str
+    run_url: str | None
+    """The run's page, if the control plane knows its public address."""
     function: str
     """`module:qualname` of the step to run."""
     args: dict[str, JsonValue]
@@ -84,11 +88,18 @@ class MergedIn(BaseModel):
 class PullRequestIn(BaseModel):
     url: str
     state: PullRequestState
+    head: str | None
+    """Its latest commit, if the step knows it."""
 
 
 class EvidenceIn(BaseModel):
     commit: str
     """What the evidence recorded since the last request is about."""
+
+
+class EvidencePostIn(BaseModel):
+    name: str
+    pull_request_url: str
 
 
 class EvidenceOut(BaseModel):

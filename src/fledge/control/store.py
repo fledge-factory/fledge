@@ -768,6 +768,31 @@ class Store:
             )
             return await cur.fetchall()
 
+    async def record_evidence_post(
+        self, run_id: UUID, name: str, pull_request_url: str
+    ) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO evidence_posts (run_id, name, pull_request_url) "
+                "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                (run_id, name, pull_request_url),
+            )
+
+    async def list_posted_heads(self, run_id: UUID) -> dict[str, set[str]]:
+        """The latest commits of the pull requests each name is posted to."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT name, head FROM evidence_posts JOIN pull_requests "
+                "ON pull_requests.run_id = evidence_posts.run_id "
+                "AND url = pull_request_url "
+                "WHERE evidence_posts.run_id = %s AND head IS NOT NULL",
+                (run_id,),
+            )
+            heads: dict[str, set[str]] = {}
+            for name, head in await cur.fetchall():
+                heads.setdefault(name, set()).add(head)
+            return heads
+
     async def record_merge(self, run_id: UUID, at: datetime) -> None:
         """Set when the run's pull request merged. The latest report wins."""
         async with self._pool.connection() as conn:
@@ -776,14 +801,21 @@ class Store:
             )
 
     async def record_pull_request(
-        self, run_id: UUID, url: str, state: PullRequestState
+        self,
+        run_id: UUID,
+        url: str,
+        state: PullRequestState,
+        head: str | None = None,
     ) -> None:
-        """Add the pull request to the run, or update its state. Latest report wins."""
+        """Add the pull request to the run, or update it. Latest report wins,
+        and one without a `head` leaves the one that is known."""
         async with self._pool.connection() as conn:
             await conn.execute(
-                "INSERT INTO pull_requests (run_id, url, state) VALUES (%s, %s, %s) "
-                "ON CONFLICT (run_id, url) DO UPDATE SET state = excluded.state",
-                (run_id, url, state),
+                "INSERT INTO pull_requests (run_id, url, state, head) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (run_id, url) DO UPDATE "
+                "SET state = excluded.state, "
+                "head = coalesce(excluded.head, pull_requests.head)",
+                (run_id, url, state, head),
             )
 
     async def list_pull_requests(self, run_id: UUID) -> list[PullRequestRow]:

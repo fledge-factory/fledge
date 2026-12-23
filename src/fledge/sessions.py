@@ -128,6 +128,10 @@ class Session:
             evidence.recorded = output.evidence.get(evidence.name, evidence.recorded)
         for handle in self.handles:
             handle.after_turn(self)
+        # After the handles, one of which may push the commit it is about.
+        for evidence in self.evidence:
+            if evidence.name in output.evidence:
+                evidence.post()
         if returns is None:
             return output.message
         return TypeAdapter(returns).validate_python(output.structured)

@@ -79,6 +79,16 @@ class StepContext(Protocol):
     def work(self) -> WorkItem: ...
 
     @property
+    def workflow(self) -> str:
+        """The name of the run's workflow."""
+        ...
+
+    @property
+    def run_url(self) -> str | None:
+        """The run's page, if the control plane knows its public address."""
+        ...
+
+    @property
     def workspace(self) -> Path:
         """Directory shared by all steps of the run."""
         ...
@@ -106,6 +116,13 @@ class StepContext(Protocol):
         """Record when the run's pull request merged."""
         ...
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        """Record a pull request the run opened, or its new state."""
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        """Record a pull request the run opened, or its new state, and its
+        latest commit if that is known."""
+        ...
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        """Record that evidence called `name` is posted to a pull request."""
         ...

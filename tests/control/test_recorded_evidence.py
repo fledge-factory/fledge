@@ -193,6 +193,66 @@ async def test_the_run_page_folds_away_all_but_the_newest_version(
         assert "oldest" in second
 
 
+PULL = "https://github.com/acme/api/pull/5"
+
+
+async def post(client: httpx.AsyncClient, step: CallRow, head: str | None) -> None:
+    """What the step that posts a Demo to PULL reports."""
+    base = f"/internal/step-runs/{step.id}"
+    pull: JsonValue = {"url": PULL, "state": "open", "head": head}
+    posted: JsonValue = {"name": "Demo", "pull_request_url": PULL}
+    for path, body in (("/pull-requests", pull), ("/evidence/posts", posted)):
+        response = await client.post(base + path, json=body)
+        assert response.status_code == 204
+
+
+async def test_posted_evidence_is_outdated_once_its_pull_request_moves_on(
+    client: httpx.AsyncClient, store: Store, run: RunRow
+) -> None:
+    step = await turn(store, run, 0, DEMO.tool(), REVIEW.tool())
+    await record(client, step, "record_demo", {"body": "It works."})
+    review: JsonValue = {"security": FINE, "architecture": FINE}
+    await record(client, step, "record_review", review)
+    await settle(client, step)
+
+    async def outdated() -> list[str]:
+        detail = (await client.get(f"/api/runs/{run.id}")).json()
+        shown = [e["name"] for e in detail["evidence"] if e["outdated"]]
+        page = (await client.get(f"/runs/{run.id}")).text
+        assert page.count(">outdated<") == len(shown)
+        return shown
+
+    assert await outdated() == []
+    await post(client, step, COMMIT)
+    assert await outdated() == []
+    await store.record_pull_request(run.id, PULL, "open", "9" * 40)
+    # The review is posted nowhere, so nothing makes it outdated.
+    assert await outdated() == ["Demo"]
+    # A step that does not know the latest commit leaves the one that is known.
+    await store.record_pull_request(run.id, PULL, "merged")
+    assert await outdated() == ["Demo"]
+
+
+@pytest.mark.parametrize("public_url", [None, "https://fledge.example.com"])
+async def test_a_step_is_told_its_workflow_and_the_address_of_its_run(
+    store: Store, run: RunRow, public_url: str | None
+) -> None:
+    step = await turn(store, run, 0)
+    app = create_app(store, {}, {}, public_url)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            f"/internal/step-runs/{step.id}",
+            headers={"Authorization": f"Bearer {CREDENTIAL}"},
+        )
+
+    context = response.json()
+    assert context["workflow"] == "tickets"
+    expected = None if public_url is None else f"{public_url}/runs/{run.id}"
+    assert context["run_url"] == expected
+
+
 async def test_a_run_without_evidence_has_no_evidence_heading(
     client: httpx.AsyncClient, run: RunRow
 ) -> None:
