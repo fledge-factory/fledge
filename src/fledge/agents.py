@@ -1,7 +1,7 @@
 """Agents: a harness with a sandbox and a session that lasts the run."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import overload
 
@@ -18,7 +18,8 @@ from fledge.checks import (
 )
 from fledge.core import NO_SANDBOX, Repo, Sandbox, StepContext
 from fledge.engine import step
-from fledge.git import prepare_agent_git
+from fledge.evidence import Recorded
+from fledge.git import git, prepare_agent_git
 from fledge.handles import Event
 from fledge.harnesses import Harness, Turn
 from fledge.sessions import Session
@@ -37,6 +38,8 @@ class Review:
 class TurnOutput:
     message: str
     structured: JsonValue
+    evidence: dict[str, Recorded] = field(default_factory=dict)
+    """What the turn recorded, by name."""
 
 
 @dataclass(frozen=True)
@@ -114,9 +117,11 @@ class Agent:
         *,
         session: str,
         tools: Sequence[Tool] = (),
+        evidence: Sequence[str] = (),
     ) -> TurnOutput:
         """Run the agent in `repo` until it yields, as the session named
         `session` and connected to `handles` does, with their `tools`.
+        `evidence` names what some of the tools record.
         `schema` is the JSON Schema of its final answer, if any."""
         return run_turn.call_as(
             self.name,
@@ -128,6 +133,7 @@ class Agent:
             handles=list(handles),
             session=session,
             tools=list(tools),
+            evidence=list(evidence),
         )
 
     def session(self, repo: Repo, *, name: str | None = None) -> Session:
@@ -179,6 +185,7 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     handles: list[str],
     session: str,
     tools: list[Tool],
+    evidence: list[str],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
@@ -187,7 +194,8 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     keys of the handles that session is connected to, and `tools` what those
     handles let the agent do. The agent is told the command that calls each
     one, so a harness needs no support for tools. The control plane runs a
-    tool only if it is among the `tools` recorded for this step.
+    tool only if it is among the `tools` recorded for this step. `evidence`
+    names what some of them record.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
@@ -222,4 +230,14 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
         toolcall.withdraw(state_dir)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
-    return TurnOutput(turn.final_message, turn.structured)
+    return TurnOutput(
+        turn.final_message, turn.structured, _recorded(ctx, repo) if evidence else {}
+    )
+
+
+def _recorded(ctx: StepContext, repo: Repo) -> dict[str, Recorded]:
+    commit = git(repo.path, "rev-parse", "HEAD")
+    return {
+        name: Recorded(value, commit)
+        for name, value in ctx.recorded_evidence(commit).items()
+    }

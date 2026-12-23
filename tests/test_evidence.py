@@ -1,0 +1,199 @@
+from dataclasses import dataclass, field
+from typing import Literal
+
+import pytest
+from pydantic import JsonValue, TypeAdapter
+from test_sessions import REPO, TRIGGER, drive, fixer, summary, turn
+
+from fledge import tools
+from fledge.core import Run
+from fledge.engine import Failed, Succeeded, workflow
+from fledge.evidence import (
+    Evidence,
+    Fields,
+    Items,
+    Note,
+    Outline,
+    Tag,
+    Text,
+    outline,
+)
+from fledge.tools import Tool
+
+
+@dataclass(frozen=True)
+class Finding:
+    result: Literal["pass", "concern", "fail"]
+    reason: str
+
+
+@dataclass(frozen=True)
+class PolicyReview:
+    security: Finding
+    architecture: Finding
+
+
+@dataclass(frozen=True)
+class Tree:
+    label: str
+    branches: "list[Tree]" = field(default_factory=list)
+
+
+FINE: JsonValue = {"result": "pass", "reason": "nothing new"}
+REVIEW: JsonValue = {"security": FINE, "architecture": FINE}
+
+
+def recorded(value: JsonValue, name: str = "Review") -> JsonValue:
+    """A turn that recorded `value`, as the journal has it."""
+    return {
+        "message": "done",
+        "structured": None,
+        "evidence": {name: {"value": value, "commit": "c" * 40}},
+    }
+
+
+def test_latest_is_what_the_last_turn_that_recorded_it_recorded() -> None:
+    seen: list[PolicyReview | None] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        seen.clear()
+        session = fixer.session(REPO)
+        review = session.collect("Review", PolicyReview)
+        seen.append(review.latest())
+        for prompt in ("review it", "answer a question"):
+            session.prompt(prompt)
+            seen.append(review.latest())
+
+    outcome, calls = drive(flow, [recorded(REVIEW), turn("answered")])
+
+    fine = Finding("pass", "nothing new")
+    assert outcome == Succeeded()
+    assert seen == [None, PolicyReview(fine, fine), PolicyReview(fine, fine)]
+    # Reading it takes no step of its own.
+    assert summary(calls) == [("fixer",), ("fixer",)]
+
+
+def test_evidence_without_a_type_is_a_note() -> None:
+    seen: list[Note | None] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        demo = session.collect("Demo")
+        session.prompt("fix the bug")
+        seen.append(demo.latest())
+
+    drive(flow, [recorded({"body": "It works."}, "Demo")])
+
+    assert seen == [Note("It works.")]
+
+
+def test_a_turn_is_given_a_tool_for_what_was_collected_before_it() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.prompt("fix the bug")
+        session.collect("Policy review", PolicyReview)
+        session.prompt("review it")
+
+    _, [before, after] = drive(flow, [turn("ok"), turn("ok")])
+
+    assert (before.args["tools"], before.args["evidence"]) == ([], [])
+    assert after.args["evidence"] == ["Policy review"]
+    [tool] = TypeAdapter(list[Tool]).validate_python(after.args["tools"])
+    assert tool.name == "record_policy_review"
+    assert tool.input_schema["required"] == ["security", "architecture"]
+
+
+def test_two_names_an_agent_could_not_tell_apart_are_refused() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        session = fixer.session(REPO)
+        session.collect("Demo")
+        session.collect("demo")
+        session.prompt("fix the bug")
+
+    outcome, _ = drive(flow, [])
+
+    assert isinstance(outcome, Failed)
+    assert "two tools the same name" in outcome.error
+
+
+def test_a_type_that_is_not_an_object_is_refused() -> None:
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        fixer.session(REPO).collect("Count", int)
+
+    outcome, _ = drive(flow, [])
+
+    assert isinstance(outcome, Failed)
+    assert "dataclass or Pydantic model" in outcome.error
+
+
+def test_the_tool_checks_the_agents_arguments_against_the_type() -> None:
+    tool = Evidence("Review", PolicyReview).tool()
+
+    with pytest.raises(ValueError, match="architecture"):
+        tools.run(tool, {"security": FINE})
+    with pytest.raises(ValueError, match="typo"):
+        tools.run(tool, {"security": FINE, "architecture": FINE, "typo": "x"})
+    result = tools.run(tool, {"architecture": FINE, "security": FINE})
+
+    # Stored in the order the type declares, whatever order the agent used.
+    assert result.evidence is not None
+    assert result.evidence.name == "Review"
+    assert isinstance(result.evidence.value, dict)
+    assert list(result.evidence.value) == ["security", "architecture"]
+
+
+@dataclass(frozen=True)
+class Everything:
+    result: Literal["reproduced", "not reproduced"]
+    ready: bool
+    count: int
+    steps: list[str]
+    findings: dict[str, Finding]
+    link: str | None = None
+    either: int | str = 0
+
+
+def laid_out(value: object) -> Outline:
+    adapter: TypeAdapter[object] = TypeAdapter(type(value))
+    return outline(adapter.dump_python(value, mode="json"), adapter.json_schema())
+
+
+def test_outline_lays_a_value_out_by_its_type() -> None:
+    value = Everything(
+        "reproduced", True, 3, ["open", "click"], {"a": Finding("fail", "bad")}
+    )
+
+    assert laid_out(value) == Fields(
+        [
+            ("result", Tag("reproduced")),
+            ("ready", Tag("yes")),
+            ("count", Text("3")),
+            ("steps", Items([Text("open"), Text("click")])),
+            (
+                "findings",
+                Fields(
+                    [("a", Fields([("result", Tag("fail")), ("reason", Text("bad"))]))]
+                ),
+            ),
+            ("link", Text("none")),
+            ("either", Text("0")),
+        ]
+    )
+
+
+def test_outline_follows_a_type_that_contains_itself() -> None:
+    leaf = Fields([("label", Text("leaf")), ("branches", Items([]))])
+
+    assert laid_out(Tree("root", [Tree("leaf")])) == Fields(
+        [("label", Text("root")), ("branches", Items([leaf]))]
+    )

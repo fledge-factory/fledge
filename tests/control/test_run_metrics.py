@@ -139,7 +139,7 @@ def detail(calls: list[CallOut]) -> RunDetail:
         merged_at=None,
         cost_usd=None,
     )
-    return RunDetail(run=run, pull_requests=[], calls=calls, inbox=[])
+    return RunDetail(run=run, pull_requests=[], calls=calls, inbox=[], evidence=[])
 
 
 def test_run_page_splits_elapsed_time_into_steps_and_each_wait() -> None:
