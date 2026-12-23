@@ -129,12 +129,17 @@ async def test_a_step_is_told_the_last_version_it_recorded_of_each_name(
         "Demo": {"body": "second try"},
         "Review": review,
     }
+    later = "9" * 40
+    await record(client, step, "record_demo", {"body": "after guidance"})
+    assert await settle(client, step, later) == {"Demo": {"body": "after guidance"}}
+
     versions = await store.list_evidence(run.id)
     assert [(v.name, v.commit) for v in versions] == [
         ("Demo", None),
         ("Demo", COMMIT),
         ("Demo", COMMIT),
         ("Review", COMMIT),
+        ("Demo", later),
     ]
 
 

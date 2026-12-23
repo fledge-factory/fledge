@@ -88,12 +88,12 @@ class PullRequestIn(BaseModel):
 
 class EvidenceIn(BaseModel):
     commit: str
-    """What the evidence recorded during the step is about."""
+    """What the evidence recorded since the last request is about."""
 
 
 class EvidenceOut(BaseModel):
     values: dict[str, JsonValue]
-    """The last version of each piece of evidence recorded during the step."""
+    """The last version of each piece of evidence recorded since the last request."""
 
 
 class ToolCallIn(BaseModel):

@@ -139,7 +139,7 @@ class EvidenceRow:
     schema: dict[str, JsonValue]
     """JSON Schema of the type the value was collected as."""
     commit: str | None
-    """What was checked out when the turn that recorded it ended. None until then."""
+    """What was checked out when the agent that recorded it yielded. None until then."""
     recorded_at: datetime
 
 
@@ -738,15 +738,16 @@ class Store:
             )
 
     async def settle_evidence(self, call_id: UUID, commit: str) -> dict[str, JsonValue]:
-        """Mark what the call recorded as being about `commit`, and return the
-        last value of each name."""
+        """Mark what the call has recorded since the last time as being about
+        `commit`, and return the last value of each name."""
         async with (
             self._pool.connection() as conn,
             conn.cursor(row_factory=class_row(EvidenceRow)) as cur,
         ):
             await cur.execute(
                 sql.SQL(
-                    "UPDATE evidence SET commit = %s WHERE call_id = %s RETURNING {}"
+                    "UPDATE evidence SET commit = %s "
+                    "WHERE call_id = %s AND commit IS NULL RETURNING {}"
                 ).format(_EVIDENCE),
                 (commit, call_id),
             )
