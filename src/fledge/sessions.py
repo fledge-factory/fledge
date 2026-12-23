@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, overload
+from typing import TYPE_CHECKING, Literal, overload
 
 from pydantic import TypeAdapter
 
@@ -20,7 +20,7 @@ from fledge.checks import (
 )
 from fledge.core import Repo
 from fledge.engine import RunStopped
-from fledge.evidence import Evidence, Note, check_shape
+from fledge.evidence import Evidence, Note, RequiredEvidence, check_shape
 from fledge.handles import Handle
 from fledge.tools import Tool
 
@@ -53,20 +53,41 @@ class Session:
         self.handles.extend(handles)
 
     @overload
-    def collect(self, name: str) -> Evidence[Note]: ...
+    def collect(
+        self, name: str, *, required: Literal[False] = False
+    ) -> Evidence[Note]: ...
 
     @overload
-    def collect[T](self, name: str, shape: type[T]) -> Evidence[T]: ...
+    def collect(
+        self, name: str, *, required: Literal[True]
+    ) -> RequiredEvidence[Note]: ...
 
-    def collect(self, name: str, shape: type = Note) -> Evidence:
+    @overload
+    def collect[T](
+        self, name: str, shape: type[T], *, required: Literal[False] = False
+    ) -> Evidence[T]: ...
+
+    @overload
+    def collect[T](
+        self, name: str, shape: type[T], *, required: Literal[True]
+    ) -> RequiredEvidence[T]: ...
+
+    def collect(
+        self, name: str, shape: type = Note, *, required: bool = False
+    ) -> Evidence:
         """Let the agent record evidence called `name`, from its next turn on.
 
         `shape` is what it records: a dataclass or Pydantic model defined at
         module level. Without one it records a Note. Every version is shown on
         the run page.
+
+        If it is `required`, every `prompt` and every round of `run` has to
+        end with a new version. An agent that leaves it out is prompted again,
+        and the turn fails if it still does.
         """
         check_shape(shape)
-        collected = Evidence(name, shape)
+        kind = RequiredEvidence if required else Evidence
+        collected = kind(name, shape)
         self.evidence.append(collected)
         return collected
 
@@ -101,7 +122,7 @@ class Session:
             [handle.key for handle in self.handles],
             session=self.name,
             tools=tools,
-            evidence=[evidence.name for evidence in self.evidence],
+            evidence=[evidence.collected() for evidence in self.evidence],
         )
         for evidence in self.evidence:
             evidence.recorded = output.evidence.get(evidence.name, evidence.recorded)

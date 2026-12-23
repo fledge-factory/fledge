@@ -18,12 +18,15 @@ from fledge.checks import (
 )
 from fledge.core import NO_SANDBOX, Repo, Sandbox, StepContext
 from fledge.engine import step
-from fledge.evidence import Recorded
+from fledge.evidence import Collected, Recorded
 from fledge.git import git, prepare_agent_git
 from fledge.handles import Event
 from fledge.harnesses import Harness, Turn
 from fledge.sessions import Session
 from fledge.tools import Tool
+
+# How often an agent is asked again for evidence it left out.
+MAX_REMINDERS = 2
 
 
 @dataclass(frozen=True)
@@ -117,11 +120,11 @@ class Agent:
         *,
         session: str,
         tools: Sequence[Tool] = (),
-        evidence: Sequence[str] = (),
+        evidence: Sequence[Collected] = (),
     ) -> TurnOutput:
         """Run the agent in `repo` until it yields, as the session named
         `session` and connected to `handles` does, with their `tools`.
-        `evidence` names what some of the tools record.
+        `evidence` is what some of the tools record.
         `schema` is the JSON Schema of its final answer, if any."""
         return run_turn.call_as(
             self.name,
@@ -163,6 +166,19 @@ class _Approval:
         return Feedback([FeedbackItem(self.agent.name, c) for c in review.comments])
 
 
+def _required_prompt(evidence: Sequence[Collected]) -> str:
+    listed = ", ".join(f"{one.name!r} with {one.tool}" for one in evidence)
+    return (
+        f"\n\nBefore you finish, record {listed}, even if you have recorded it "
+        "in an earlier turn. The turn fails without it."
+    )
+
+
+def _reminder(missing: Sequence[Collected]) -> str:
+    listed = ", ".join(f"{one.name!r} with {one.tool}" for one in missing)
+    return f"You finished without recording {listed}. Record it now."
+
+
 def _inbox_prompt(events: list[Event]) -> str:
     messages = "\n\n".join(
         f"Message {number}:\n{event.body}"
@@ -185,7 +201,7 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     handles: list[str],
     session: str,
     tools: list[Tool],
-    evidence: list[str],
+    evidence: list[Collected],
 ) -> TurnOutput:
     """Prompt the agent, then keep going while guidance is waiting.
 
@@ -195,7 +211,9 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     handles let the agent do. The agent is told the command that calls each
     one, so a harness needs no support for tools. The control plane runs a
     tool only if it is among the `tools` recorded for this step. `evidence`
-    names what some of them record.
+    is what some of them record. If guidance arrives after the agent recorded
+    what is required, it has to record it again: the guidance may have changed
+    the work.
     """
     adapter: TypeAdapter[object] = TypeAdapter(engine.resolve_type(agent.harness_type))
     harness = adapter.validate_python(agent.harness)
@@ -209,6 +227,12 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
     session_id = session_file.read_text() if session_file.exists() else None
     prepare_agent_git()
     commands = f"\n\n{toolcall.offer(state_dir, tools)}" if tools else ""
+    required = [one for one in evidence if one.required]
+    if required:
+        commands += _required_prompt(required)
+    recorded: dict[str, Recorded] = {}
+    missing = required
+    reminders = 0
     try:
         while True:
             turn = harness.run_turn(
@@ -221,21 +245,36 @@ def run_turn(  # noqa: PLR0913 - one argument per thing a turn is given
             # kept if a later one fails the step.
             if turn.usage is not None:
                 ctx.record_usage(agent.name, turn.usage)
+            if evidence:
+                new = _recorded(ctx, repo)
+                recorded |= new
+                missing = [one for one in missing if one.name not in new]
             guidance = ctx.claim_inbox(handles)
-            if not guidance:
+            if guidance:
+                ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
+                prompt = _inbox_prompt(guidance)
+                missing = required
+                reminders = 0
+            elif not missing:
                 break
-            ctx.log(f"delivering {len(guidance)} guidance message(s) to the agent")
-            prompt = _inbox_prompt(guidance)
+            elif reminders == MAX_REMINDERS:
+                names = ", ".join(repr(one.name) for one in missing)
+                raise RuntimeError(
+                    f"agent {agent.name} finished without recording {names}"
+                )
+            else:
+                prompt = _reminder(missing)
+                reminders += 1
+                ctx.log(f"reminding the agent: {prompt}")
     finally:
         toolcall.withdraw(state_dir)
     if schema is not None and turn.structured is None:
         raise RuntimeError(f"agent {agent.name} finished without a structured result")
-    return TurnOutput(
-        turn.final_message, turn.structured, _recorded(ctx, repo) if evidence else {}
-    )
+    return TurnOutput(turn.final_message, turn.structured, recorded)
 
 
 def _recorded(ctx: StepContext, repo: Repo) -> dict[str, Recorded]:
+    """What was recorded since this was last called."""
     commit = git(repo.path, "rev-parse", "HEAD")
     return {
         name: Recorded(value, commit)

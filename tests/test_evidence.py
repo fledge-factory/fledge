@@ -3,7 +3,17 @@ from typing import Literal
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
-from test_sessions import REPO, TRIGGER, drive, fixer, summary, turn
+from test_sessions import (
+    PASSED,
+    REPO,
+    TRIGGER,
+    approved,
+    drive,
+    feedback,
+    fixer,
+    summary,
+    turn,
+)
 
 from fledge import tools
 from fledge.core import Run
@@ -14,6 +24,7 @@ from fledge.evidence import (
     Items,
     Note,
     Outline,
+    RequiredEvidence,
     Tag,
     Text,
     outline,
@@ -91,6 +102,41 @@ def test_evidence_without_a_type_is_a_note() -> None:
     assert seen == [Note("It works.")]
 
 
+def test_required_evidence_is_asked_of_every_prompt_and_round() -> None:
+    seen: list[str] = []
+
+    @workflow(trigger=TRIGGER)
+    def flow(run: Run) -> None:
+        del run
+        seen.clear()
+        session = fixer.session(REPO)
+        demo = session.collect("Demo", required=True)
+        session.prompt("fix the bug")
+        seen.append(demo.latest().body)
+        session.run(until=approved(), max_rounds=1)
+        seen.append(demo.latest().body)
+
+    _, calls = drive(
+        flow,
+        [
+            recorded({"body": "one"}, "Demo"),
+            feedback("rename it"),
+            recorded({"body": "two"}, "Demo"),
+            PASSED,
+        ],
+    )
+
+    assert seen == ["one", "two"]
+    asked = [call.args["evidence"] for call in calls if call.name == "fixer"]
+    expected = {"name": "Demo", "tool": "record_demo", "required": True}
+    assert asked == [[expected], [expected]]
+
+
+def test_required_evidence_cannot_be_read_before_the_first_turn() -> None:
+    with pytest.raises(LookupError, match="no turn has recorded 'Demo' yet"):
+        RequiredEvidence("Demo", Note).latest()
+
+
 def test_a_turn_is_given_a_tool_for_what_was_collected_before_it() -> None:
     @workflow(trigger=TRIGGER)
     def flow(run: Run) -> None:
@@ -103,7 +149,13 @@ def test_a_turn_is_given_a_tool_for_what_was_collected_before_it() -> None:
     _, [before, after] = drive(flow, [turn("ok"), turn("ok")])
 
     assert (before.args["tools"], before.args["evidence"]) == ([], [])
-    assert after.args["evidence"] == ["Policy review"]
+    assert after.args["evidence"] == [
+        {
+            "name": "Policy review",
+            "tool": "record_policy_review",
+            "required": False,
+        }
+    ]
     [tool] = TypeAdapter(list[Tool]).validate_python(after.args["tools"])
     assert tool.name == "record_policy_review"
     assert tool.input_schema["required"] == ["security", "architecture"]

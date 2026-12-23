@@ -98,8 +98,8 @@ class StepContext(Protocol):
         ...
 
     def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
-        """The last version of each piece of evidence recorded during this
-        step, by name. Marks them as being about `commit`."""
+        """The last version of each piece of evidence recorded during this step
+        since this was last called, by name. Marks them as being about `commit`."""
         ...
 
     def record_merge(self, at: datetime) -> None:

@@ -285,7 +285,7 @@ class FakeContext:
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
     usages: list[tuple[str, Usage]] = field(default_factory=list)
-    evidence: dict[str, JsonValue] = field(default_factory=dict)
+    evidence: list[dict[str, JsonValue]] = field(default_factory=list)
     commits: list[str] = field(default_factory=list)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
@@ -293,7 +293,7 @@ class FakeContext:
 
     def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
         self.commits.append(commit)
-        return self.evidence
+        return self.evidence.pop(0)
 
     def record_merge(self, at: datetime) -> None:
         del at
@@ -423,25 +423,78 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
     assert ctx.usages == [("dev", usage_of(1))]
 
 
-def test_run_turn_returns_what_the_agent_recorded_with_the_commit_it_ended_on(
-    ctx: FakeContext,
-) -> None:
-    args = turn_args(ctx.workspace, "start")
+def checked_out(ctx: FakeContext) -> str:
+    """Make the turns' repository a real one, and return its commit."""
     path = ctx.workspace / "repos" / "api"
     path.mkdir(parents=True)
     git(path, "init")
     git(path, "commit", "--allow-empty", "--message", "one")
-    head = git(path, "rev-parse", "HEAD")
-    ctx.evidence = {"Demo": {"body": "It works."}}
+    return git(path, "rev-parse", "HEAD")
 
-    without = run_turn.execute(ctx, args)
-    collected = run_turn.execute(ctx, args | {"evidence": ["Demo"]})
 
-    assert without == turn_output("done 1")
-    assert collected == turn_output("done 2") | {
+def demo_args(ctx: FakeContext, *, required: bool) -> dict[str, JsonValue]:
+    demo: JsonValue = {"name": "Demo", "tool": "record_demo", "required": required}
+    return turn_args(ctx.workspace, "start") | {"evidence": [demo]}
+
+
+def demo(body: str) -> dict[str, JsonValue]:
+    return {"Demo": {"body": body}}
+
+
+def test_run_turn_returns_what_the_agent_recorded_with_the_commit_it_ended_on(
+    ctx: FakeContext,
+) -> None:
+    head = checked_out(ctx)
+    ctx.pending_inbox = [[comment("use tabs")]]
+    ctx.evidence = [demo("It works."), {}]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=False))
+
+    assert output == turn_output("done 2") | {
         "evidence": {"Demo": {"value": {"body": "It works."}, "commit": head}}
     }
-    assert ctx.commits == [head]
+    assert ctx.commits == [head, head]
+
+
+def test_run_turn_asks_again_for_required_evidence_the_agent_left_out(
+    ctx: FakeContext,
+) -> None:
+    checked_out(ctx)
+    ctx.evidence = [{}, demo("It works.")]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert isinstance(output, dict)
+    assert output["message"] == "done 2"
+    assert "Before you finish, record 'Demo' with record_demo" in TURNS[0].prompt
+    assert "You finished without recording 'Demo'" in TURNS[1].prompt
+    assert TURNS[1].session_id == "session-1"
+
+
+def test_run_turn_fails_when_reminders_do_not_get_the_evidence(
+    ctx: FakeContext,
+) -> None:
+    checked_out(ctx)
+    ctx.evidence = [{}, {}, {}]
+
+    with pytest.raises(RuntimeError, match="without recording 'Demo'"):
+        run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert len(TURNS) == 3
+
+
+def test_run_turn_requires_the_evidence_again_after_guidance(ctx: FakeContext) -> None:
+    checked_out(ctx)
+    ctx.pending_inbox = [[comment("use tabs")]]
+    ctx.evidence = [demo("spaces"), {}, demo("tabs")]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert isinstance(output, dict)
+    assert output["message"] == "done 3"
+    assert "use tabs" in TURNS[1].prompt
+    assert "You finished without recording 'Demo'" in TURNS[2].prompt
+    assert "tabs" in str(output["evidence"])
 
 
 def tool_json(name: str, handle: str) -> JsonValue:

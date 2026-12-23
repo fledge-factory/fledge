@@ -31,6 +31,16 @@ class Recorded:
     """What was checked out when the turn ended."""
 
 
+@dataclass(frozen=True)
+class Collected:
+    """Evidence a turn is asked for."""
+
+    name: str
+    tool: str
+    """The tool that records it."""
+    required: bool
+
+
 @dataclass
 class Evidence[T]:
     """What `Session.collect` returns."""
@@ -44,6 +54,9 @@ class Evidence[T]:
         if self.recorded is None:
             return None
         return TypeAdapter(self.shape).validate_python(self.recorded.value)
+
+    def collected(self) -> Collected:
+        return Collected(self.name, self.tool().name, required=False)
 
     def tool(self) -> Tool:
         """What the agent records this evidence with."""
@@ -61,6 +74,21 @@ class Evidence[T]:
             bound={"name": self.name, "shape": engine.ref(self.shape)},
             takes="value",
         )
+
+
+@dataclass
+class RequiredEvidence[T](Evidence[T]):
+    """What `Session.collect` returns for evidence every turn has to record."""
+
+    def latest(self) -> T:
+        """What the agent recorded last. Raises LookupError before the first turn."""
+        latest = super().latest()
+        if latest is None:
+            raise LookupError(f"no turn has recorded {self.name!r} yet")
+        return latest
+
+    def collected(self) -> Collected:
+        return Collected(self.name, self.tool().name, required=True)
 
 
 def slug(name: str) -> str:
