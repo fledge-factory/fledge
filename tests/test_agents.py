@@ -428,7 +428,8 @@ def checked_out(ctx: FakeContext) -> str:
     path = ctx.workspace / "repos" / "api"
     path.mkdir(parents=True)
     git(path, "init")
-    git(path, "commit", "--allow-empty", "--message", "one")
+    identity = ("-c", "user.name=Seeder", "-c", "user.email=seed@example.com")
+    git(path, *identity, "commit", "--allow-empty", "--message", "one")
     return git(path, "rev-parse", "HEAD")
 
 
