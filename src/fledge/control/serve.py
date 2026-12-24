@@ -5,6 +5,7 @@ import logging
 
 import uvicorn
 
+from fledge.builtin.triggers.cron import CronTrigger
 from fledge.control.db import migrate
 from fledge.control.orchestrator import Orchestrator
 from fledge.control.poller import Poller
@@ -70,6 +71,18 @@ class Reloader:
             await asyncio.sleep(self._config.poll_interval_seconds)
             await self.reload_once()
 
+    def _continue_cron(self, bindings: dict[str, TriggerBinding]) -> None:
+        # A time that came due after the old trigger's last poll must still
+        # start a run, but the old triggers are not polled: that could start
+        # runs from workflows that were just removed or replaced.
+        old = self._poller.triggers
+        for name, binding in bindings.items():
+            previous = old[name].trigger if name in old else None
+            if isinstance(binding.trigger, CronTrigger) and isinstance(
+                previous, CronTrigger
+            ):
+                binding.trigger.continue_from(previous)
+
     async def reload_once(self) -> None:
         try:
             snapshot = await asyncio.to_thread(
@@ -80,6 +93,7 @@ class Reloader:
             self._last_seen = snapshot.hash
             workflows = await asyncio.to_thread(load_workflows, snapshot.files)
             bindings = start_triggers(snapshot.hash, workflows)
+            self._continue_cron(bindings)
             load_errors = await check_triggers(bindings)
             await self._store.save_snapshot(snapshot.hash, snapshot.files)
         except Exception as err:

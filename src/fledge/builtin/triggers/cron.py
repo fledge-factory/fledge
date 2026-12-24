@@ -101,6 +101,14 @@ class CronTrigger:
         self._checked = _minute(datetime.now(UTC))
         self._due: datetime | None = None
 
+    def continue_from(self, previous: "CronTrigger") -> None:
+        """Resume checking where `previous` stopped, so a reload loses no time."""
+        self._checked = previous.checked
+
+    @property
+    def checked(self) -> datetime:
+        return self._checked
+
     def check(self) -> None:
         """Nothing outside fledge is involved, so there is nothing to check."""
 

@@ -20,6 +20,10 @@ class Poller:
         self._triggers = triggers
         self._interval = config.poll_interval_seconds
 
+    @property
+    def triggers(self) -> Mapping[str, TriggerBinding]:
+        return self._triggers
+
     def set_triggers(self, triggers: Mapping[str, TriggerBinding]) -> None:
         self._triggers = triggers
 
