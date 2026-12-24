@@ -116,6 +116,8 @@ def context(function: str, args: dict[str, JsonValue]) -> dict[str, object]:
     package = f"fledge_workflows_{snapshot_hash(files)[:16]}"
     return {
         "run_id": str(RUN_ID),
+        "workflow": "tickets",
+        "run_url": None,
         "work": {
             "external_id": "7",
             "title": "Fix it",

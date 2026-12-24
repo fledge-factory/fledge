@@ -16,9 +16,20 @@ from fledge import engine
 
 
 @dataclass(frozen=True)
+class RecordedEvidence:
+    """Evidence a tool call recorded, for the control plane to store."""
+
+    name: str
+    value: JsonValue
+    schema: dict[str, JsonValue]
+    """JSON Schema of the type the value was collected as."""
+
+
+@dataclass(frozen=True)
 class ToolResult:
     text: str
     """What the agent is told the call did."""
+    evidence: RecordedEvidence | None = None
 
 
 @dataclass(frozen=True)
@@ -38,6 +49,9 @@ class Tool:
     """`module:qualname` of the function, which returns a ToolResult."""
     bound: dict[str, JsonValue]
     """The function's other arguments, fixed when the tool was made."""
+    takes: str | None = None
+    """The parameter that is given all of the agent's arguments as one object,
+    unchecked, if the function does not name them itself."""
 
 
 def _arguments_type(fn: Callable[..., object], bound: Collection[str]) -> type:
@@ -114,13 +128,18 @@ def run(tool: Tool, arguments: dict[str, JsonValue]) -> ToolResult:
         key: TypeAdapter(signature.parameters[key].annotation).validate_python(value)
         for key, value in tool.bound.items()
     }
+    if tool.takes is not None:
+        return _result(tool, fn(**bound, **{tool.takes: arguments}))
     arguments_type = _arguments_type(fn, tool.bound.keys())
     names = [name for name in signature.parameters if name not in tool.bound]
     unknown = arguments.keys() - names
     if unknown:
         raise ValueError(f"{tool.name} takes no argument {min(unknown)!r}")
     given = TypeAdapter(arguments_type).validate_python(arguments)
-    result = fn(**bound, **{name: getattr(given, name) for name in names})
+    return _result(tool, fn(**bound, **{name: getattr(given, name) for name in names}))
+
+
+def _result(tool: Tool, result: object) -> ToolResult:
     if not isinstance(result, ToolResult):
         raise TypeError(f"{tool.function} did not return a ToolResult")
     return result

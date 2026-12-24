@@ -1,4 +1,4 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -23,6 +23,7 @@ from fledge.engine import (
     Workflow,
     workflow,
 )
+from fledge.git import git
 from fledge.handles import Event
 from fledge.harnesses import Turn, TurnResult, Usage
 from fledge.tools import Tool
@@ -115,7 +116,7 @@ def turn_output(
     message: str,
     structured: JsonValue = None,
 ) -> dict[str, JsonValue]:
-    return {"message": message, "structured": structured}
+    return {"message": message, "structured": structured, "evidence": {}}
 
 
 def comment(body: str, handle: str = "web") -> Event:
@@ -185,6 +186,7 @@ def test_prompt_runs_a_turn_step_and_returns_the_final_message() -> None:
         "handles": [],
         "session": "implementer",
         "tools": [],
+        "evidence": [],
     }
 
 
@@ -280,18 +282,40 @@ class FakeContext:
     claims: list[list[str]] = field(default_factory=list)
     work: WorkItem = WORK
     run_id: UUID = field(default_factory=uuid4)
+    workflow: str = "tickets"
+    run_url: str | None = None
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
     usages: list[tuple[str, Usage]] = field(default_factory=list)
+    evidence: list[dict[str, JsonValue]] = field(default_factory=list)
+    commits: list[str] = field(default_factory=list)
 
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.usages.append((agent, usage))
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        raise NotImplementedError
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        self.commits.append(commit)
+        return self.evidence.pop(0)
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        raise NotImplementedError
+
     def record_merge(self, at: datetime) -> None:
         del at
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        del url, state
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        del url, state, head
 
     def log(self, message: str) -> None:
         self.logs.append(message)
@@ -323,6 +347,7 @@ def turn_args(
         "handles": [],
         "session": "dev",
         "tools": [],
+        "evidence": [],
     }
 
 
@@ -412,6 +437,81 @@ def test_run_turn_keeps_the_usage_of_earlier_turns_when_a_later_one_fails(
         run_turn.execute(ctx, args)
 
     assert ctx.usages == [("dev", usage_of(1))]
+
+
+def checked_out(ctx: FakeContext) -> str:
+    """Make the turns' repository a real one, and return its commit."""
+    path = ctx.workspace / "repos" / "api"
+    path.mkdir(parents=True)
+    git(path, "init")
+    identity = ("-c", "user.name=Seeder", "-c", "user.email=seed@example.com")
+    git(path, *identity, "commit", "--allow-empty", "--message", "one")
+    return git(path, "rev-parse", "HEAD")
+
+
+def demo_args(ctx: FakeContext, *, required: bool) -> dict[str, JsonValue]:
+    demo: JsonValue = {"name": "Demo", "tool": "record_demo", "required": required}
+    return turn_args(ctx.workspace, "start") | {"evidence": [demo]}
+
+
+def demo(body: str) -> dict[str, JsonValue]:
+    return {"Demo": {"body": body}}
+
+
+def test_run_turn_returns_what_the_agent_recorded_with_the_commit_it_ended_on(
+    ctx: FakeContext,
+) -> None:
+    head = checked_out(ctx)
+    ctx.pending_inbox = [[comment("use tabs")]]
+    ctx.evidence = [demo("It works."), {}]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=False))
+
+    assert output == turn_output("done 2") | {
+        "evidence": {"Demo": {"value": {"body": "It works."}, "commit": head}}
+    }
+    assert ctx.commits == [head, head]
+
+
+def test_run_turn_asks_again_for_required_evidence_the_agent_left_out(
+    ctx: FakeContext,
+) -> None:
+    checked_out(ctx)
+    ctx.evidence = [{}, demo("It works.")]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert isinstance(output, dict)
+    assert output["message"] == "done 2"
+    assert "Before you finish, record 'Demo' with record_demo" in TURNS[0].prompt
+    assert "You finished without recording 'Demo'" in TURNS[1].prompt
+    assert TURNS[1].session_id == "session-1"
+
+
+def test_run_turn_fails_when_reminders_do_not_get_the_evidence(
+    ctx: FakeContext,
+) -> None:
+    checked_out(ctx)
+    ctx.evidence = [{}, {}, {}]
+
+    with pytest.raises(RuntimeError, match="without recording 'Demo'"):
+        run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert len(TURNS) == 3
+
+
+def test_run_turn_requires_the_evidence_again_after_guidance(ctx: FakeContext) -> None:
+    checked_out(ctx)
+    ctx.pending_inbox = [[comment("use tabs")]]
+    ctx.evidence = [demo("spaces"), {}, demo("tabs")]
+
+    output = run_turn.execute(ctx, demo_args(ctx, required=True))
+
+    assert isinstance(output, dict)
+    assert output["message"] == "done 3"
+    assert "use tabs" in TURNS[1].prompt
+    assert "You finished without recording 'Demo'" in TURNS[2].prompt
+    assert "tabs" in str(output["evidence"])
 
 
 def tool_json(name: str, handle: str) -> JsonValue:
