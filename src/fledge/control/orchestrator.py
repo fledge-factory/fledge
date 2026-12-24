@@ -285,28 +285,31 @@ class Orchestrator:
     async def _poll(
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
     ) -> JsonValue:
-        # InboxItem from a person answers a wait of the run. With several waits
-        # in flight, guidance that more than one may claim goes to whichever
-        # is polled first.
-        guidance = await self._store.claim_inbox(run.id, call.handles)
-        if guidance:
-            return checks.inbox_verdict([g.event for g in guidance])
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
         merges: list[datetime] = []
-        pull_requests: list[tuple[str, PullRequestState]] = []
+        pull_requests: list[tuple[str, PullRequestState, str]] = []
         result = await asyncio.to_thread(
             call.poll,
             started_at,
             merges.append,
-            lambda url, state: pull_requests.append((url, state)),
+            lambda *pull_request: pull_requests.append(pull_request),
         )
         # Stored before the wait is finished: once it is, replay returns its
         # recorded verdict and never polls it again.
         for at in merges:
             await self._store.record_merge(run.id, at)
-        for url, state in pull_requests:
-            await self._store.record_pull_request(run.id, url, state)
+        for url, state, head in pull_requests:
+            await self._store.record_pull_request(run.id, url, state, head)
+        # InboxItem from a person answers a wait of the run. With several waits
+        # in flight, guidance that more than one may claim goes to whichever
+        # is polled first. It is claimed after the poll so that a poll that
+        # raises leaves it in the inbox, and it is answered together with what
+        # the poll heard: the session moves on from this answer, and what the
+        # poll heard would be older than where it moves to.
+        guidance = await self._store.claim_inbox(run.id, call.handles)
+        if guidance:
+            return checks.inbox_verdict([g.event for g in guidance], result)
         return result
 
     async def _check_running_step(self, step_run: CallRow) -> None:

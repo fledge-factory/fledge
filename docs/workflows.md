@@ -158,6 +158,61 @@ if not triage.actionable:
     return
 ```
 
+## Evidence
+
+Have an agent show its work: a demo of what it built, the steps that reproduce
+a bug, the results of a review. Collect it on a session, and the agent gets a
+tool to record it with:
+
+```python
+@dataclass(frozen=True)
+class Reproduction:
+    result: Literal["reproduced", "not reproduced"]
+    steps: list[str]
+    screenshot: Image | None = None
+
+
+session = investigator.session(repo)
+reproduction = session.collect("Reproduction", Reproduction, required=True)
+session.prompt(REPRODUCE.format(work=run.work))
+
+if reproduction.latest().result == "reproduced":
+    implementer.prompt(FIX + reproduction.markdown(), repo)
+```
+
+The fields are yours to choose, and so is what the workflow does with them.
+Each version is shown on the run page. For free-form evidence leave the type
+out, and the agent records text and images. To let the agent take
+screenshots, [give it a browser](#give-an-agent-a-browser).
+
+With `required=True` every `prompt` and every round of `run` ends with a new
+version. The agent is reminded if it leaves it out, and the turn fails if it
+still does.
+
+Show evidence on a pull request with `post_to`:
+
+```python
+demo = session.collect("Demo", required=True)
+session.prompt(IMPLEMENT.format(work=run.work))
+
+pr = open_pull_request(session)
+demo.post_to(pr)
+session.connect(pr)
+session.run(until=merged(pr), max_rounds=20)
+```
+
+The pull request gets one comment with the latest version, updated after each
+turn that records a new one. When commits are pushed after the evidence was
+recorded, the run page marks it as outdated.
+
+| Call | What it does |
+| --- | --- |
+| `session.collect(name, type=Note, required=False)` | Gives the agent a tool to record evidence. `type` is a dataclass or Pydantic model. Use `Image` for a field that is a picture: the agent gives the path of a PNG, JPEG or WebP file. |
+| `evidence(name)` | Evidence the workflow records itself, with `.record(value)` or, for evidence about a commit, `.record(value, repo)`. |
+| `.latest()` | The latest version, as its type. `None` if nothing is recorded and it is not required. |
+| `.markdown()` | The latest version as Markdown, for another agent's prompt. |
+| `.post_to(pr)` | Keeps a comment on the pull request up to date with the latest version. |
+
 ## Gates
 
 `until(check, max_rounds=n)` evaluates a check and yields its feedback until
@@ -373,7 +428,78 @@ tests = command.within(dev)(["uv", "run", "pytest"], repo)
 
 Services start fresh for each call and are reached by `name` as the hostname.
 With `ready_port` set, the call waits for the port to accept connections
-before it starts.
+before it starts. Set `command` to run something other than the image's own
+command.
+
+### Give an agent a browser
+
+With a browser an agent can try its change in a running app and take
+screenshots for its [evidence](#evidence). Run the browser as a service:
+
+```python
+browser = Sandbox(
+    services=[
+        Service(
+            name="browser",
+            image="mcr.microsoft.com/playwright:v1.66.0-noble",
+            command=[
+                "npx",
+                "-y",
+                "playwright@1.66.0",
+                "run-server",
+                "--port",
+                "3000",
+                "--host",
+                "0.0.0.0",
+            ],
+            ready_port=3000,
+        )
+    ]
+)
+
+implementer = Agent("implementer", ClaudeCode(), sandbox=browser)
+```
+
+The agent controls it with
+[`playwright-cli`](https://github.com/microsoft/playwright-cli). Add that to
+your [custom image](extending.md#custom-image), with the settings that connect
+it to the service:
+
+```dockerfile
+FROM fledge:dev
+USER root
+RUN npm install -g @playwright/cli@0.1.26
+ENV NO_UPDATE_NOTIFIER=1
+USER fledge
+COPY playwright-cli.json /home/fledge/.playwright/cli.config.json
+```
+
+```json
+{
+  "browser": {
+    "isolated": true,
+    "remoteEndpoint": {
+      "endpoint": "ws://browser:3000/?browser=chromium",
+      "exposeNetwork": "<loopback>"
+    }
+  }
+}
+```
+
+`exposeNetwork` lets the browser open what the agent serves on `localhost`.
+The service and `playwright-cli` must use the same Playwright version: 0.1.26
+goes with 1.66.
+
+Then say in the prompt how to start the app and what to show:
+
+```python
+DEMO = """
+Start the app with `npm run dev` in the background and open it with
+`playwright-cli open http://localhost:5173`. Run `playwright-cli --help` for
+the other commands. Save screenshots of your change under /tmp and record them
+as evidence.
+"""
+```
 
 ## Organising workflow code
 

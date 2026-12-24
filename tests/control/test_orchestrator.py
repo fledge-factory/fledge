@@ -134,6 +134,28 @@ class _Ticket:
         return ()
 
 
+PULL = "test.pull:1"
+PULL_COMMENTS: list[FeedbackItem] = []
+
+
+@dataclass(frozen=True)
+class _Pull(_Ticket):
+    key: str = PULL
+
+    def events(self, session: Session, since: datetime) -> list[FeedbackItem]:
+        del session, since
+        return list(PULL_COMMENTS)
+
+
+@workflow(trigger=_NoTrigger())
+def session_on_ticket_and_pull(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.connect(_Pull())
+    session.run(until=ci(), max_rounds=3)
+
+
 @workflow(trigger=_NoTrigger())
 def session_until_green(run: core.Run) -> None:
     repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
@@ -219,6 +241,7 @@ WORKFLOWS = {
         until_green,
         until_eager_green,
         session_until_green,
+        session_on_ticket_and_pull,
         sandboxed,
         merge_then_tidy,
     ]
@@ -755,6 +778,33 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     await store.add_to_inbox(run.id, Event(TICKET, "c2", "ann", "and docs"))
     assert await store.claim_inbox(run.id, []) == []
     assert [g.body for g in await store.claim_inbox(run.id, [TICKET])] == ["and docs"]
+
+
+async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, session_on_ticket_and_pull)
+    await orch.tick()
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
+    PULL_COMMENTS.append(FeedbackItem("bob", "rename it", PULL))
+
+    await orch.tick()
+
+    waited = await latest_call(store, run)
+    PULL_COMMENTS.clear()
+    assert waited.result == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "use tabs",
+                "handle": TICKET,
+                "sender": None,
+            },
+            {"author": "bob", "body": "rename it", "handle": PULL, "sender": None},
+        ],
+    }
 
 
 async def test_wait_that_stops_the_run_cancels_it(

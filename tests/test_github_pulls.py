@@ -1,7 +1,7 @@
 import gzip
 import json
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -103,8 +103,8 @@ def ignore_merge(at: datetime) -> None:
     del at
 
 
-def ignore_pull_request(url: str, state: PullRequestState) -> None:
-    del url, state
+def ignore_pull_request(url: str, state: PullRequestState, head: str) -> None:
+    del url, state, head
 
 
 @dataclass
@@ -120,9 +120,13 @@ class FakeContext:
         )
     )
     run_id: UUID = field(default_factory=uuid4)
+    workflow: str = "tickets"
+    run_url: str | None = None
     logs: list[str] = field(default_factory=list)
     merges: list[datetime] = field(default_factory=list)
     pull_requests: list[tuple[str, PullRequestState]] = field(default_factory=list)
+    heads: list[str | None] = field(default_factory=list)
+    posts: list[tuple[str, str]] = field(default_factory=list)
 
     def log(self, message: str) -> None:
         self.logs.append(message)
@@ -136,11 +140,29 @@ class FakeContext:
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        raise NotImplementedError
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        raise NotImplementedError
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        self.posts.append((name, pull_request_url))
+
     def record_merge(self, at: datetime) -> None:
         self.merges.append(at)
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
         self.pull_requests.append((url, state))
+        self.heads.append(head)
 
     def harness(self, agent: str) -> Harness:
         raise KeyError(agent)
@@ -372,6 +394,7 @@ class FakeGitHub:
             f"{REPO}/pulls/5/reviews": self.reviews,
             f"{REPO}/pulls/5/comments": self.review_comments,
             f"{REPO}/issues/5/comments": self.issue_comments,
+            f"{REPO}/issues/comments/7": {},
             "/user": user(self.login),
             "/graphql": {"data": {}, "errors": self.graphql_errors},
         }
@@ -792,6 +815,64 @@ def test_comment_step_posts_with_the_token(
 
 
 @pytest.mark.usefixtures("token")
+@pytest.mark.parametrize(
+    ("run_url", "link"),
+    [
+        (None, ""),
+        (
+            "https://fledge.example.com/runs/1",
+            " · [View in Fledge](https://fledge.example.com/runs/1#evidence)",
+        ),
+    ],
+)
+def test_evidence_is_posted_in_one_comment_for_its_workflow_and_name(
+    monkeypatch: pytest.MonkeyPatch, repo: Repo, run_url: str | None, link: str
+) -> None:
+    marker = "<!-- fledge:evidence.tickets.policy_review -->"
+    github = FakeGitHub(
+        issue_comments=[{**issue_comment("fledge-bot", marker, BEFORE), "id": 7}]
+    )
+    use_fake_github(monkeypatch, github)
+    ctx = FakeContext(repo.path, run_url=run_url)
+    commit = "7be0d13" + "0" * 33
+
+    pulls.post_evidence.execute(
+        ctx,
+        {
+            "pr": pr_json(repo),
+            "name": "Policy review",
+            "body": "**security:** `pass`",
+            "commit": commit,
+        },
+    )
+
+    [write] = [r for r in github.requests if r.method != "GET"]
+    url = pull_request(repo).url
+    assert (write.method, write.url.path) == ("PATCH", f"{REPO}/issues/comments/7")
+    assert json.loads(write.content)["body"] == (
+        "### Policy review\n\n**security:** `pass`\n\n"
+        f"<sub>Recorded at [`7be0d13`]({url}/commits/{commit}){link}</sub>\n\n{marker}"
+    )
+    # The run page needs both to tell whether the evidence is outdated.
+    assert ctx.heads == [SHA]
+    assert ctx.posts == [("Policy review", url)]
+
+
+def test_evidence_about_no_commit_names_none(repo: Repo) -> None:
+    comment = pulls.evidence_comment(pull_request(repo), "Risk", "low", None, None)
+
+    assert comment == "### Risk\n\nlow"
+
+
+def test_evidence_too_long_for_a_comment_is_cut_short(repo: Repo) -> None:
+    comment = pulls.evidence_comment(pull_request(repo), "Log", "x" * 70_000, SHA, None)
+
+    assert len(comment) < 65_000
+    assert "cut short" in comment
+    assert "Recorded at" in comment
+
+
+@pytest.mark.usefixtures("token")
 def test_merge_names_the_checked_out_commit(
     monkeypatch: pytest.MonkeyPatch, repo: Repo
 ) -> None:
@@ -987,7 +1068,7 @@ def test_closed(repo: Repo, github: FakeGitHub, expected: object) -> None:
         github.client(),
         pull_request(repo),
         lambda at: None,
-        record_pull_request=lambda url, state: None,
+        record_pull_request=ignore_pull_request,
     )
 
     assert verdict == expected
@@ -1207,19 +1288,19 @@ def test_checks_green_reads_every_page_of_check_runs(repo: Repo) -> None:
 def test_merged(repo: Repo, github: FakeGitHub, expected: object) -> None:
     merges: list[datetime] = []
 
-    recorded: list[tuple[str, PullRequestState]] = []
+    recorded: list[tuple[str, PullRequestState, str]] = []
     verdict = pulls.review_verdict(
         github.client(),
         pull_request(repo),
         merges.append,
-        record_pull_request=lambda url, state: recorded.append((url, state)),
+        record_pull_request=lambda *pull: recorded.append(pull),
     )
 
     assert verdict == expected
     # Only a merge is recorded, and with the time GitHub gives for it.
     merged_at = [] if github.merged_at is None else [SINCE + timedelta(minutes=1)]
     assert merges == merged_at
-    assert recorded == [(pull_request(repo).url, github.summary)]
+    assert recorded == [(pull_request(repo).url, github.summary, SHA)]
 
 
 @pytest.mark.parametrize(
