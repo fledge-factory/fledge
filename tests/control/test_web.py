@@ -935,3 +935,38 @@ async def test_a_call_made_in_a_branch_is_listed_with_its_branch(
     html = (await client.get(f"/runs/{run.id}")).text
     for ref in ["#0", "#1.0/0", "#1.1/0"]:
         assert f'<span class="mono muted">{ref}</span>' in html
+
+
+async def test_calls_are_listed_under_the_stage_they_were_made_in(
+    client: httpx.AsyncClient, store: Store
+) -> None:
+    run = await make_run(store)
+    for position, (name, stage) in enumerate(
+        [("checkout", "setup"), ("implement", "build"), ("lint", "setup")]
+    ):
+        await store.create_call(
+            run.id,
+            position,
+            kind="step",
+            name=name,
+            function=f"fledge.steps:{name}",
+            args={},
+            stage=stage,
+        )
+
+    body = (await client.get(f"/api/runs/{run.id}")).json()
+    assert [(c["name"], c["stage"]) for c in body["calls"]] == [
+        ("checkout", "setup"),
+        ("implement", "build"),
+        ("lint", "setup"),
+    ]
+
+    html = (await client.get(f"/runs/{run.id}")).text
+    names = ["setup", "checkout", "lint", "build", "implement"]
+    positions = [
+        html.index(f'<span class="mono">{n}</span>')
+        if n in {"setup", "build"}
+        else html.index(f'<span class="mono call-name">{n}</span>')
+        for n in names
+    ]
+    assert positions == sorted(positions)

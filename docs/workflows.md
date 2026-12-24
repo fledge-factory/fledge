@@ -386,6 +386,21 @@ def weekly_dead_code(run: Run) -> None:
     ...
 ```
 
+## Stages
+
+`stage(name)` groups the calls made inside it. The run page lists them under
+the stage's name, with whether the stage is running, failed or done, so you can
+see where a run is stuck:
+
+```python
+with stage("implement"):
+    session.prompt(IMPLEMENT.format(work=run.work))
+with stage("review"):
+    session.run(until=checks_green(pr), max_rounds=5)
+```
+
+A nested stage replaces the outer one for the calls inside it.
+
 ## Sandboxes
 
 A sandbox adds services and environment variables to a container. Give one to
