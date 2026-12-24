@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -10,12 +12,14 @@ from pydantic import JsonValue
 from fledge import core, engine
 from fledge.agents import Agent
 from fledge.checks import (
+    Feedback,
     FeedbackItem,
     Passed,
     Pending,
     Stopped,
     Verdict,
     WaitContext,
+    evaluate_with,
     render_feedback,
     until,
     wait,
@@ -224,6 +228,38 @@ def _session_until_green(run: core.Run) -> None:
     session.run(until=ci(), max_rounds=3)
 
 
+REVIEWS: list[tuple[datetime, str]] = []
+
+
+@wait(poll_interval=timedelta(0))
+def reviews(ctx: WaitContext) -> Verdict:
+    new = [FeedbackItem("bob", body) for at, body in REVIEWS if at > ctx.since]
+    return Feedback(new) if new else Pending()
+
+
+@workflow(trigger=_NoTrigger())
+def until_reviewed(run: core.Run) -> None:
+    for feedback in until(reviews(), max_rounds=5):
+        fix(render_feedback(feedback))
+
+
+SOURCE_ENTERED = threading.Event()
+SOURCE_RELEASE = threading.Event()
+
+
+def _slow_source(since: datetime) -> list[FeedbackItem]:
+    del since
+    SOURCE_ENTERED.set()
+    SOURCE_RELEASE.wait(5)
+    return []
+
+
+@workflow(trigger=_NoTrigger())
+def waits_with_slow_source(run: core.Run) -> None:
+    with engine.answered_by(["web"]):
+        evaluate_with(ci(), engine.clock(), [_slow_source])
+
+
 @workflow(trigger=_NoTrigger())
 def session_and_step(run: core.Run) -> None:
     parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
@@ -240,6 +276,8 @@ WORKFLOWS = {
         tolerant,
         until_green,
         until_eager_green,
+        until_reviewed,
+        waits_with_slow_source,
         session_until_green,
         session_on_ticket_and_pull,
         sandboxed,
@@ -805,6 +843,46 @@ async def test_guidance_is_delivered_before_a_wait_can_act(
             }
         ],
     }
+
+
+async def test_what_a_wait_reports_is_not_lost_to_guidance_answering_it_first(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, until_reviewed)
+    await orch.tick()
+    REVIEWS.append((datetime.now(UTC), "please rename foo"))
+    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "use tabs"))
+    await orch.tick()
+    await orch.tick()
+    await report(store, runner, await latest_call(store, run))
+    await orch.tick()
+    await orch.tick()
+
+    REVIEWS.clear()
+    results = [str(call.result) for call in await journal(store, run)]
+    assert any("use tabs" in result for result in results)
+    assert any("please rename foo" in result for result in results)
+
+
+async def test_guidance_not_yet_recorded_on_a_wait_survives_a_shutdown(
+    store: Store, runner: FakeRunner
+) -> None:
+    run = await make_run(store, waits_with_slow_source)
+    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "stop, wrong way"))
+    SOURCE_ENTERED.clear()
+    SOURCE_RELEASE.clear()
+    tick = asyncio.create_task(orchestrator(store, runner).tick())
+    assert await asyncio.to_thread(SOURCE_ENTERED.wait, 5)
+    tick.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await tick
+    SOURCE_RELEASE.set()
+
+    await orchestrator(store, runner).tick()
+
+    waited = await latest_call(store, run)
+    assert "stop, wrong way" in str(waited.result)
 
 
 async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(

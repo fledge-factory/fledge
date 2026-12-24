@@ -279,10 +279,12 @@ async def test_guidance(store: Store) -> None:
     # The same id on another handle is another event.
     assert await store.add_to_inbox(run.id, Event("web", "c1", "alice", "and lint"))
 
+    assert await store.has_guidance(run.id, [])
     claimed = await store.claim_inbox(run.id, [])
     assert [g.body for g in claimed] == ["use the v2 API", "add tests", "and lint"]
     assert all(g.delivered_at is not None for g in claimed)
     assert await store.claim_inbox(run.id, []) == []
+    assert not await store.has_guidance(run.id, [])
 
     late = await store.add_to_inbox(
         run.id, Event("web", "w2", "alice", "also update docs")
@@ -293,9 +295,6 @@ async def test_guidance(store: Store) -> None:
     history = await store.list_inbox(run.id)
     assert [g.id for g in history] == [*(g.id for g in claimed), late.id]
     assert all(g.delivered_at is not None for g in history)
-
-    await store.unclaim_inbox([late.id])
-    assert [g.id for g in await store.claim_inbox(run.id, [])] == [late.id]
 
 
 async def test_guidance_on_a_connected_handle_goes_only_to_its_session(
