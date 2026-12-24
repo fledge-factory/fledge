@@ -241,6 +241,8 @@ async def test_the_run_page_shows_a_copy_of_an_image(
     elsewhere = await client.get(f"/runs/{uuid4()}/images/{image_id}")
 
     assert f'<img src="{path}"' in page
+    # The caption is inline, so the images need a block to start on a new line.
+    assert f'Look.</span><div><a class="picture" href="{path}"' in page
     assert (image.content, image.headers["content-type"]) == (PNG, "image/png")
     assert image.headers["x-content-type-options"] == "nosniff"
     assert elsewhere.status_code == 404
