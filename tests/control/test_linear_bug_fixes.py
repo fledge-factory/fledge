@@ -324,7 +324,9 @@ async def test_the_workflow_waits_and_answers_a_comment_before_it_merges(
     assert all(item.delivered_at is not None for item in inbox)
 
 
+@pytest.mark.parametrize("optional_failed", [False, True])
 async def test_a_merge_github_refuses_once_is_tried_again(
+    optional_failed: bool,
     store: t.Store,  # noqa: F811
     runner: t.FakeRunner,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -332,6 +334,7 @@ async def test_a_merge_github_refuses_once_is_tried_again(
 ) -> None:
     merge_requests: list[int] = []
     merged_at: list[str] = []
+    ready: list[bool] = []
 
     def github(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -343,6 +346,52 @@ async def test_a_merge_github_refuses_once_is_tried_again(
                 )
             merged_at.append("2026-12-24T00:00:00Z")
             return httpx.Response(200, json={})
+        if path.endswith("/pulls/1"):
+            state = pull_request_json("unstable" if optional_failed else "clean")
+            if merged_at:
+                state |= {"state": "closed", "merged_at": merged_at[0]}
+            return httpx.Response(200, json=state)
+        if path.endswith("check-runs"):
+            failed = [FAILED_OPTIONAL_CHECK] if optional_failed and ready else []
+            return httpx.Response(200, json={"check_runs": [PASSED_CHECK, *failed]})
+        if path.endswith("status"):
+            return httpx.Response(200, json={"statuses": []})
+        return httpx.Response(200, json=[])
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setattr(example, "RETRY_DELAY", timedelta(0))
+    t.WORKFLOWS[example.linear_bug_fixes.name] = example.linear_bug_fixes
+    orch = t.orchestrator(store, runner, poll_interval_seconds=0)
+    run = await t.make_run(store, example.linear_bug_fixes)
+
+    for _ in range(40):
+        await orch.tick()
+        if any(call.name == "mark_ready" for call in await t.journal(store, run)):
+            ready.append(True)
+        await answer_running_step(store, runner, run, tmp_path)
+
+    assert len(merge_requests) == 2
+    assert (await t.get_run(store, run)).status == "succeeded"
+    names = [call.name for call in await t.journal(store, run)]
+    assert names.count("fixer") == 2
+
+
+async def test_a_merge_github_never_allows_stops_after_a_few_attempts(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    merged_at: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pulls/1/merge"):
+            return httpx.Response(405, json={"message": "Squash merges are off."})
         if path.endswith("/pulls/1"):
             state = pull_request_json("clean")
             if merged_at:
@@ -364,9 +413,13 @@ async def test_a_merge_github_refuses_once_is_tried_again(
     orch = t.orchestrator(store, runner, poll_interval_seconds=0)
     run = await t.make_run(store, example.linear_bug_fixes)
 
-    for _ in range(40):
+    for tick in range(60):
+        if tick == 50:
+            merged_at.append("2026-12-24T00:00:00Z")
         await orch.tick()
         await answer_running_step(store, runner, run, tmp_path)
 
-    assert len(merge_requests) == 2
+    names = [call.name for call in await t.journal(store, run)]
+    assert names.count("merge_unless_merged") == example.MERGE_ATTEMPTS
+    assert names[-1] == "merged"
     assert (await t.get_run(store, run)).status == "succeeded"

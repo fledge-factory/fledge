@@ -26,6 +26,7 @@ from fledge import (
     Run,
     StepContext,
     StepFailed,
+    Stopped,
     Verdict,
     WaitContext,
     step,
@@ -38,6 +39,7 @@ from fledge.builtin.github import (
     api,
     checks_green,
     mark_ready,
+    merged,
     open_pull_request,
 )
 from fledge.builtin.github.pulls import merge_pull_request, review_verdict
@@ -81,6 +83,7 @@ class _PullRequestState(BaseModel):
 # What GitHub calls a pull request it would merge: every required review and
 # check is in place, whether or not an optional check fails ("unstable").
 RETRY_DELAY = timedelta(minutes=2)
+MERGE_ATTEMPTS = 3
 _MERGEABLE = frozenset({"clean", "unstable", "has_hooks"})
 
 
@@ -116,21 +119,19 @@ def mergeable(ctx: WaitContext, pr: PullRequest) -> Verdict:
 @wait
 def retry_delay(ctx: WaitContext, pr: PullRequest) -> Verdict:
     """Passes some minutes after the wait began, so that a refused merge is not
-    retried at once, or as soon as the pull request is merged."""
+    retried at once, or as soon as the pull request is merged. Unlike
+    `mergeable` it has no feedback: a failing optional check is no reason to
+    wait longer."""
     with api.client(api.token()) as client:
-        verdict = review_verdict(
-            client,
-            pr,
-            ctx.record_merge,
-            record_pull_request=ctx.record_pull_request,
-        )
-    # The one place this reads the real clock: waits may, workflow bodies may not.
-    if (
-        isinstance(verdict, Pending)
-        and datetime.now(UTC) >= ctx.started_at + RETRY_DELAY
-    ):
+        state = _state(client, pr)
+    if state.merged_at is not None:
         return Passed()
-    return verdict
+    if state.state == "closed":
+        return Stopped()
+    # The one place this reads the real clock: waits may, workflow bodies may not.
+    if datetime.now(UTC) >= ctx.started_at + RETRY_DELAY:
+        return Passed()
+    return Pending()
 
 
 @step
@@ -169,16 +170,19 @@ def linear_bug_fixes(run: Run) -> None:
 
     # If the pull request is closed without merging, the run is cancelled.
     session.run(until=mergeable(pr), max_rounds=20)
-    # GitHub may refuse the merge for a reason the wait cannot see: briefly,
-    # when another pull request merged into the base at the same moment, or
-    # for good, when squash merging is turned off. Either way the run waits a
-    # while, answering the pull request, and tries again; a person who merges
-    # in the meantime ends the run, and closing the pull request cancels it.
-    while True:
+    # GitHub may refuse the merge for a reason the wait cannot see. A brief
+    # one, such as another pull request merging into the base at the same
+    # moment, clears after a pause. After a few attempts the run stops trying
+    # and keeps answering the pull request until a person merges it, so that a
+    # lasting refusal, such as squash merging being turned off, does not grow
+    # the journal for ever.
+    for attempt in range(MERGE_ATTEMPTS):
         try:
             merge_unless_merged(pr)
         except StepFailed:
-            session.run(until=retry_delay(pr), max_rounds=20)
-            session.run(until=mergeable(pr), max_rounds=20)
+            if attempt < MERGE_ATTEMPTS - 1:
+                session.run(until=retry_delay(pr), max_rounds=20)
+                session.run(until=mergeable(pr), max_rounds=20)
         else:
-            break
+            return
+    session.run(until=merged(pr), max_rounds=20)
