@@ -744,14 +744,18 @@ def _job_log_tail(client: httpx.Client, pr: PullRequest, job_id: int) -> str:
     # push its output out of the tail.
     errors = [n for n, line in enumerate(lines, start=1) if _LOG_ERROR in line]
     heading = "End of the job's log"
+    start = max(len(lines) - LOG_TAIL_LINES, 0)
     if errors:
         end = errors[-1]
         # Only an error's first line is tagged; the rest carry no timestamp.
         while end < len(lines) and not _LOG_TIMESTAMP.match(lines[end]):
             end += 1
+        # A long error must not push its own first line out of the excerpt.
+        start = max(min(end, len(lines)) - LOG_TAIL_LINES, 0)
+        start = min(start, max(errors[-1] - LOG_TAIL_LINES, 0))
         lines = lines[:end]
         heading = "The job's log up to its last error"
-    tail = "\n".join(lines[-LOG_TAIL_LINES:])
+    tail = "\n".join(lines[start:])
     return f"{heading}:\n{tail}"
 
 

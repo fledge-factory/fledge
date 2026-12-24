@@ -2113,3 +2113,26 @@ def test_multiline_error_is_kept(repo: Repo) -> None:
     [item] = verdict.items
     assert " - feat" in item.body
     assert "Cleaning up" not in item.body
+
+
+def test_long_error_keeps_its_headline(repo: Repo) -> None:
+    log = "\n".join(
+        [
+            "2026-12-24T10:00:00.0000000Z checking schema of deploy.yml",
+            "2026-12-24T10:00:01.0000000Z ##[error]Validation of deploy.yml failed:",
+            *[f"  - services[{n}].image is required" for n in range(60)],
+            "2026-12-24T10:00:02.0000000Z Cleaning up orphan processes",
+        ]
+    )
+    github = FakeGitHub(
+        check_runs=[check_run(7, "validate", conclusion="failure")], logs={7: log}
+    )
+
+    verdict = pulls.ci_verdict(github.client(), pull_request(repo), SINCE, SINCE)
+
+    assert isinstance(verdict, Feedback)
+    [item] = verdict.items
+    assert "checking schema" in item.body
+    assert "Validation of deploy.yml failed" in item.body
+    assert "services[59]" in item.body
+    assert "Cleaning up" not in item.body
