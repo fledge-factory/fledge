@@ -1,7 +1,7 @@
 import importlib.util
 import json
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -423,3 +423,66 @@ async def test_a_merge_github_never_allows_stops_after_a_few_attempts(
     assert names.count("merge_unless_merged") == example.MERGE_ATTEMPTS
     assert names[-1] == "merged"
     assert (await t.get_run(store, run)).status == "succeeded"
+
+
+def test_the_merge_step_records_a_merge_a_person_made_first(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    requests: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        requests.append(request.method)
+        state = pull_request_json("clean", head="b" * 40)
+        return httpx.Response(
+            200, json=state | {"state": "closed", "merged_at": "2026-12-24T00:00:00Z"}
+        )
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    repo = Repo(f"https://github.com/{example.REPO}", tmp_path, "f/abc", "main")
+    ctx = FakeContext(tmp_path)
+
+    example.merge_unless_merged.execute(
+        ctx, {"pr": {"repo": repo_json(repo), "number": 1, "url": PULL_URL}}
+    )
+
+    assert requests == ["GET"]
+    assert ctx.merges == [datetime(2026, 12, 24, tzinfo=UTC)]
+    assert ctx.pull_requests == [(PULL_URL, "merged")]
+
+
+@workflow(trigger=t._NoTrigger())
+def pausing(run: core.Run) -> None:
+    repo = Repo(f"https://github.com/{example.REPO}", Path("/w/repo"), "f/abc", "main")
+    session = Agent("fixer", t._Harness()).session(repo)
+    pr = pulls.PullRequest(repo, 1, PULL_URL)
+    session.run(until=example.retry_delay(pr), max_rounds=20)
+
+
+async def test_a_pull_request_closed_during_the_pause_is_recorded_as_closed(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def github(request: httpx.Request) -> httpx.Response:
+        state = pull_request_json("clean") | {"state": "closed"}
+        return httpx.Response(200, json=state)
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    t.WORKFLOWS["pausing"] = pausing
+    orch = t.orchestrator(store, runner, poll_interval_seconds=0)
+    run = await t.make_run(store, pausing)
+
+    await orch.tick()
+    await orch.tick()
+
+    assert (await t.get_run(store, run)).status == "cancelled"
+    [pull] = await store.list_pull_requests(run.id)
+    assert pull.state == "closed"

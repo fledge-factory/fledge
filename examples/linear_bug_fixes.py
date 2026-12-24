@@ -26,7 +26,6 @@ from fledge import (
     Run,
     StepContext,
     StepFailed,
-    Stopped,
     Verdict,
     WaitContext,
     step,
@@ -76,7 +75,7 @@ class _Head(BaseModel):
 class _PullRequestState(BaseModel):
     state: str
     mergeable_state: str
-    merged_at: str | None
+    merged_at: datetime | None
     head: _Head
 
 
@@ -123,11 +122,14 @@ def retry_delay(ctx: WaitContext, pr: PullRequest) -> Verdict:
     `mergeable` it has no feedback: a failing optional check is no reason to
     wait longer."""
     with api.client(api.token()) as client:
-        state = _state(client, pr)
-    if state.merged_at is not None:
-        return Passed()
-    if state.state == "closed":
-        return Stopped()
+        if _state(client, pr).state == "closed":
+            # Merged or closed: `review_verdict` records which, and passes or stops.
+            return review_verdict(
+                client,
+                pr,
+                ctx.record_merge,
+                record_pull_request=ctx.record_pull_request,
+            )
     # The one place this reads the real clock: waits may, workflow bodies may not.
     if datetime.now(UTC) >= ctx.started_at + RETRY_DELAY:
         return Passed()
@@ -145,6 +147,8 @@ def merge_unless_merged(ctx: StepContext, pr: PullRequest) -> None:
     with api.client(api.token()) as client:
         state = _state(client, pr)
         if state.merged_at is not None:
+            ctx.record_merge(state.merged_at)
+            ctx.record_pull_request(pr.url, "merged", state.head.sha)
             return
         merge_pull_request(client, pr, state.head.sha, "squash")
     ctx.record_merge(datetime.now(UTC))
