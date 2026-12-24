@@ -903,7 +903,7 @@ def _object(node: Fields, run_id: UUID) -> Node:
     if captioned is not None:
         text, pictures = captioned
         shown = [_outline(one, run_id) for one in pictures if one.ids]
-        return [_outline(text, run_id), shown]
+        return [_outline(text, run_id), div[shown] if shown else None]
     tagged = node.tagged_text()
     if tagged is not None:
         tag, text = tagged
