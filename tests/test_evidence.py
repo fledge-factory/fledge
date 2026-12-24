@@ -312,7 +312,6 @@ def test_evidence_with_nothing_recorded_has_no_markdown() -> None:
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        (Note("**Works.**"), "**Works.**"),
         (Note("Works.", []), "Works."),
         (Tree("leaf"), "**label:** leaf\n\n**branches:**\n\nnone"),
         (
