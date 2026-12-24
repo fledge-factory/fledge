@@ -116,6 +116,11 @@ Return `Pending()` to be polled again, `Passed()` or `Feedback(...)` to
 settle, or `Stopped()` to cancel the run. A wait that raises is polled again,
 so you don't need to handle transient network errors.
 
+A wait should only check things. Anything that changes something, such as a
+merge, belongs in a step after it: a person's comment that is already waiting
+is delivered before the wait passes, but a wait that acts when polled has
+acted by then.
+
 `WaitContext` has `run`, `started_at` (when this wait began) and `since` (when
 the surrounding `until` loop last yielded feedback). Use `since` to pick out
 what is new, as `merged` does for comments. Call `ctx.record_merge(at)` when

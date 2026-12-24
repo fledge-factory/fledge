@@ -6,13 +6,31 @@ pull request. It then answers failing checks, reviews and comments, and the
 workflow merges the pull request as soon as GitHub allows it: once the reviews
 and checks the repository requires have passed.
 
-`merged_when_able` is a custom wait: the built-in `merged`, with the merge
-added.
+`mergeable` is a custom wait: the built-in `merged`, which also passes once
+GitHub would allow the merge. It only checks; `merge_unless_merged` merges
+after it, so that nothing is merged before the agent has seen a comment that
+was already waiting.
 
 Add LINEAR_CLIENT_ID and LINEAR_CLIENT_SECRET to `.env` for the trigger.
 """
 
-from fledge import Agent, Run, Verdict, WaitContext, wait, workflow
+from datetime import UTC, datetime
+
+import httpx
+from pydantic import BaseModel
+
+from fledge import (
+    Agent,
+    Passed,
+    Pending,
+    Run,
+    StepContext,
+    Verdict,
+    WaitContext,
+    step,
+    wait,
+    workflow,
+)
 from fledge.builtin import linear
 from fledge.builtin.github import (
     PullRequest,
@@ -21,10 +39,10 @@ from fledge.builtin.github import (
     mark_ready,
     open_pull_request,
 )
-from fledge.builtin.github.pulls import review_verdict
+from fledge.builtin.github.pulls import merge_pull_request, review_verdict
 from fledge.builtin.harnesses import ClaudeCode
 from fledge.builtin.triggers import LinearIssues
-from fledge.git import clone_repo
+from fledge.git import clone_repo, git
 
 REPO = "owner/name"
 
@@ -48,24 +66,51 @@ a short summary of the cause and the fix.
 fixer = Agent("fixer", ClaudeCode())
 
 
+class _PullRequestState(BaseModel):
+    mergeable_state: str
+    merged_at: str | None
+
+
+def _state(client: httpx.Client, pr: PullRequest) -> _PullRequestState:
+    response = client.get(f"/repos/{REPO}/pulls/{pr.number}")
+    response.raise_for_status()
+    return _PullRequestState.model_validate_json(response.content)
+
+
 @wait
-def merged_when_able(ctx: WaitContext, pr: PullRequest) -> Verdict:
-    """Passes when the pull request is merged, and merges it once GitHub allows.
+def mergeable(ctx: WaitContext, pr: PullRequest) -> Verdict:
+    """Passes when the pull request is merged, or GitHub would allow the merge.
 
     Until then, the feedback is failing checks and conflicts with the base.
     """
     with api.client(api.token()) as client:
-        # GitHub refuses while a required review or check is missing, and the
-        # verdict below is the same whether this merged it or a person did.
-        client.put(
-            f"/repos/{REPO}/pulls/{pr.number}/merge", json={"merge_method": "squash"}
-        )
-        return review_verdict(
+        verdict = review_verdict(
             client,
             pr,
             ctx.record_merge,
             record_pull_request=ctx.record_pull_request,
         )
+        # "clean" is GitHub's word for mergeable with every required review
+        # and check in place.
+        if (
+            isinstance(verdict, Pending)
+            and _state(client, pr).mergeable_state == "clean"
+        ):
+            return Passed()
+        return verdict
+
+
+@step
+def merge_unless_merged(ctx: StepContext, pr: PullRequest) -> None:
+    """Merge the pull request, unless a person did while the wait passed."""
+    with api.client(api.token()) as client:
+        if _state(client, pr).merged_at is not None:
+            return
+        sha = git(pr.repo.path, "rev-parse", "HEAD")
+        merge_pull_request(client, pr, sha, "squash")
+    ctx.record_merge(datetime.now(UTC))
+    ctx.record_pull_request(pr.url, "merged")
+    ctx.log(f"merged {pr.url} at {sha}")
 
 
 @workflow(trigger=LinearIssues(team="ENG", label="Bug", repo=REPO))
@@ -85,4 +130,5 @@ def linear_bug_fixes(run: Run) -> None:
     mark_ready(pr)
 
     # If the pull request is closed without merging, the run is cancelled.
-    session.run(until=merged_when_able(pr), max_rounds=20)
+    session.run(until=mergeable(pr), max_rounds=20)
+    merge_unless_merged(pr)

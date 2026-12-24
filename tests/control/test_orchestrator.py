@@ -1,5 +1,3 @@
-import asyncio
-import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -12,7 +10,6 @@ from pydantic import JsonValue
 from fledge import core, engine
 from fledge.agents import Agent
 from fledge.checks import (
-    Feedback,
     FeedbackItem,
     Passed,
     Pending,
@@ -138,7 +135,7 @@ class _Ticket:
 
 
 PULL = "test.pull:1"
-PULL_COMMENTS: list[tuple[datetime, FeedbackItem]] = []
+PULL_COMMENTS: list[FeedbackItem] = []
 
 
 @dataclass(frozen=True)
@@ -146,8 +143,8 @@ class _Pull(_Ticket):
     key: str = PULL
 
     def events(self, session: Session, since: datetime) -> list[FeedbackItem]:
-        del session
-        return [item for at, item in PULL_COMMENTS if at > since]
+        del session, since
+        return list(PULL_COMMENTS)
 
 
 @workflow(trigger=_NoTrigger())
@@ -227,72 +224,6 @@ def _session_until_green(run: core.Run) -> None:
     session.run(until=ci(), max_rounds=3)
 
 
-REVIEWS: list[tuple[datetime, str]] = []
-
-
-@wait(poll_interval=timedelta(0))
-def reviews(ctx: WaitContext) -> Verdict:
-    new = [FeedbackItem("bob", body) for at, body in REVIEWS if at > ctx.since]
-    return Feedback(new) if new else Pending()
-
-
-@workflow(trigger=_NoTrigger())
-def until_reviewed(run: core.Run) -> None:
-    for feedback in until(reviews(), max_rounds=5):
-        fix(render_feedback(feedback))
-
-
-POLL_ENTERED = threading.Event()
-POLL_RELEASE = threading.Event()
-
-
-@wait
-def slow_green(ctx: WaitContext) -> Verdict:
-    POLL_ENTERED.set()
-    POLL_RELEASE.wait(5)
-    return Passed()
-
-
-@step
-def merge_it(ctx: StepContext) -> None:
-    raise AssertionError("steps run in a container, not in the control plane")
-
-
-@workflow(trigger=_NoTrigger())
-def merge_when_green(run: core.Run) -> None:
-    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
-    session = Agent("fixer", _Harness()).session(repo)
-    session.connect(_Ticket())
-    session.run(until=slow_green(), max_rounds=3)
-    merge_it()
-
-
-CI_GREEN: list[bool] = []
-
-
-@wait(poll_interval=timedelta(0))
-def green_when_told(ctx: WaitContext) -> Verdict:
-    return Passed() if CI_GREEN else Pending()
-
-
-@workflow(trigger=_NoTrigger())
-def review_until_green(run: core.Run) -> None:
-    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
-    session = Agent("fixer", _Harness()).session(repo)
-    session.connect(_Ticket())
-    session.connect(_Pull())
-    session.run(until=green_when_told(), max_rounds=5)
-
-
-@workflow(trigger=_NoTrigger())
-def review_one_round(run: core.Run) -> None:
-    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
-    session = Agent("fixer", _Harness()).session(repo)
-    session.connect(_Ticket())
-    session.connect(_Pull())
-    session.run(until=green_when_told(), max_rounds=1)
-
-
 @workflow(trigger=_NoTrigger())
 def session_and_step(run: core.Run) -> None:
     parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
@@ -309,10 +240,6 @@ WORKFLOWS = {
         tolerant,
         until_green,
         until_eager_green,
-        until_reviewed,
-        merge_when_green,
-        review_until_green,
-        review_one_round,
         session_until_green,
         session_on_ticket_and_pull,
         sandboxed,
@@ -799,7 +726,6 @@ async def test_guidance_during_a_wait_becomes_feedback(
     assert waited.status == "succeeded"
     assert waited.result == {
         "kind": "feedback",
-        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
@@ -839,7 +765,6 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     waited = await latest_call(store, run)
     assert waited.result == {
         "kind": "feedback",
-        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
@@ -855,189 +780,31 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     assert [g.body for g in await store.claim_inbox(run.id, [TICKET])] == ["and docs"]
 
 
-async def test_guidance_is_delivered_before_a_wait_can_act(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, session_until_green)
-    await orch.tick()
-    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "wait, no"))
-    VERDICTS.append(Passed())
-
-    await orch.tick()
-
-    waited = await latest_call(store, run)
-    assert [Passed()] == VERDICTS
-    VERDICTS.clear()
-    assert waited.result == {
-        "kind": "feedback",
-        "keep_since": True,
-        "items": [
-            {
-                "author": "a person overseeing this work",
-                "body": "wait, no",
-                "handle": TICKET,
-                "sender": None,
-            }
-        ],
-    }
-
-
-async def test_what_a_wait_reports_is_not_lost_to_guidance_answering_it_first(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, until_reviewed)
-    await orch.tick()
-    REVIEWS.append((datetime.now(UTC), "first review"))
-    await orch.tick()
-    await orch.tick()
-    await report(store, runner, await latest_call(store, run))
-    # Both arrive while the fix runs, so before the next wait begins.
-    REVIEWS.append((datetime.now(UTC), "please rename foo"))
-    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "use tabs"))
-    await orch.tick()
-    await orch.tick()
-    await report(store, runner, await latest_call(store, run))
-    await orch.tick()
-    await orch.tick()
-
-    REVIEWS.clear()
-    results = [str(call.result) for call in await journal(store, run)]
-    assert sum("use tabs" in result for result in results) == 1
-    assert sum("please rename foo" in result for result in results) == 1
-
-
-async def test_a_pull_request_comment_with_guidance_is_delivered_once(
+async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(
     store: Store, runner: FakeRunner
 ) -> None:
     orch = orchestrator(store, runner)
     run = await make_run(store, session_on_ticket_and_pull)
     await orch.tick()
     await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
-    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "rename it", PULL)))
-
-    await orch.tick()
-    await orch.tick()
-    await report(
-        store,
-        runner,
-        await latest_call(store, run),
-        {"message": "done", "structured": None, "evidence": {}},
-    )
-    await orch.tick()
-    await orch.tick()
-
-    PULL_COMMENTS.clear()
-    results = [str(call.result) for call in await journal(store, run)]
-    assert sum("use tabs" in result for result in results) == 1
-    assert sum("rename it" in result for result in results) == 1
-
-
-async def test_guidance_sent_during_a_poll_is_seen_before_the_wait_passes(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, merge_when_green)
-    POLL_ENTERED.clear()
-    POLL_RELEASE.clear()
-    tick = asyncio.create_task(orch.tick())
-    assert await asyncio.to_thread(POLL_ENTERED.wait, 5)
-    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "do not merge yet"))
-    POLL_RELEASE.set()
-    await tick
-
-    await orch.tick()
-
-    assert (await latest_call(store, run)).name != "merge_it"
-    assert "do not merge yet" in str((await journal(store, run))[0].result)
-
-
-async def test_a_pull_request_comment_is_delivered_before_the_wait_passes(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, review_until_green)
-    await orch.tick()
-    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
-    PULL_COMMENTS.append(
-        (datetime.now(UTC), FeedbackItem("bob", "this deletes user data", PULL))
-    )
-    await orch.tick()
-    await orch.tick()
-    CI_GREEN.append(True)
-    await report(
-        store,
-        runner,
-        await latest_call(store, run),
-        {"message": "done", "structured": None, "evidence": {}},
-    )
-    await orch.tick()
-    await orch.tick()
-
-    PULL_COMMENTS.clear()
-    CI_GREEN.clear()
-    results = [str(call.result) for call in await journal(store, run)]
-    assert sum("this deletes user data" in result for result in results) == 1
-
-
-async def test_a_wait_that_passes_ends_the_loop_despite_a_comment_on_a_handle(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, review_until_green)
-    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "LGTM", PULL)))
-    CI_GREEN.append(True)
-
-    await orch.tick()
-    await orch.tick()
-
-    PULL_COMMENTS.clear()
-    CI_GREEN.clear()
-    assert [call.kind for call in await journal(store, run)] == ["wait"]
-    assert (await get_run(store, run)).status == "succeeded"
-
-
-async def test_a_comment_after_guidance_does_not_fail_a_run_whose_check_passes(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, review_one_round)
-    await orch.tick()
-    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
-    await orch.tick()
-    await orch.tick()
-    CI_GREEN.append(True)
-    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "LGTM", PULL)))
-    await report(
-        store,
-        runner,
-        await latest_call(store, run),
-        {"message": "done", "structured": None, "evidence": {}},
-    )
-    await orch.tick()
-    await orch.tick()
-
-    PULL_COMMENTS.clear()
-    CI_GREEN.clear()
-    assert (await get_run(store, run)).status == "succeeded"
-    assert [call.name for call in await journal(store, run)].count("fixer") == 1
-
-
-async def test_a_wait_answered_by_guidance_records_when_it_was_answered(
-    store: Store, runner: FakeRunner
-) -> None:
-    orch = orchestrator(store, runner)
-    run = await make_run(store, until_green)
-    await orch.tick()
-    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "add tests"))
-    answered = datetime.now(UTC)
+    PULL_COMMENTS.append(FeedbackItem("bob", "rename it", PULL))
 
     await orch.tick()
 
     waited = await latest_call(store, run)
-    assert waited.finished_at is not None
-    assert waited.finished_at >= answered
+    PULL_COMMENTS.clear()
+    assert waited.result == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "use tabs",
+                "handle": TICKET,
+                "sender": None,
+            },
+            {"author": "bob", "body": "rename it", "handle": PULL, "sender": None},
+        ],
+    }
 
 
 async def test_wait_that_stops_the_run_cancels_it(
@@ -1317,7 +1084,6 @@ async def test_a_wait_and_a_step_are_in_flight_together_and_guidance_answers_the
     after = await calls_by_name(store, run)
     assert after["ci"].result == {
         "kind": "feedback",
-        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",

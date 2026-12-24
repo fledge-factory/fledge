@@ -1577,7 +1577,6 @@ def test_a_session_connected_to_a_pull_request_hears_it_and_pushes_to_it(
     run = Run(uuid4(), WORK)
     review: JsonValue = {
         "kind": "feedback",
-        "keep_since": False,
         "items": [
             {"author": "alice", "body": "Rename it", "handle": PR_KEY},
             {"author": "ci", "body": "tests fail", "handle": None},
@@ -1620,7 +1619,6 @@ def test_a_session_connected_to_a_pull_request_hears_it_and_pushes_to_it(
     assert calls[2].poll is not None
     assert calls[2].poll(SINCE, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
-        "keep_since": False,
         "items": [
             {
                 "author": "alice",
@@ -1731,7 +1729,6 @@ def test_a_session_connected_only_to_the_conversation_follows_pushes_and_never_p
     old = "b" * 40
     pushed: JsonValue = {
         "kind": "feedback",
-        "keep_since": False,
         "items": [{"author": "github", "body": "new head", "handle": PR_KEY}],
     }
     results: list[JsonValue] = [
@@ -1771,7 +1768,6 @@ def test_a_session_connected_only_to_the_conversation_follows_pushes_and_never_p
     assert polled == [
         {
             "kind": "feedback",
-            "keep_since": False,
             "items": [
                 {
                     "author": "github",
