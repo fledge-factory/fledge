@@ -57,6 +57,9 @@ LOG_TAIL_LINES = 50
 _LOG_ERROR = "##[error]"
 """Marks an error in a GitHub Actions log. A failed step's output ends with one."""
 
+_LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\dT")
+"""Starts every line GitHub Actions logs itself."""
+
 PULL_REQUEST_KIND = "github.pull_request"
 """The source kind of the pull requests trigger, and the prefix of a pull
 request's handle key."""
@@ -741,10 +744,18 @@ def _job_log_tail(client: httpx.Client, pr: PullRequest, job_id: int) -> str:
     # push its output out of the tail.
     errors = [n for n, line in enumerate(lines, start=1) if _LOG_ERROR in line]
     heading = "End of the job's log"
+    start = max(len(lines) - LOG_TAIL_LINES, 0)
     if errors:
-        lines = lines[: errors[-1]]
+        end = errors[-1]
+        # Only an error's first line is tagged; the rest carry no timestamp.
+        while end < len(lines) and not _LOG_TIMESTAMP.match(lines[end]):
+            end += 1
+        # A long error must not push its own first line out of the excerpt.
+        start = max(min(end, len(lines)) - LOG_TAIL_LINES, 0)
+        start = min(start, max(errors[-1] - LOG_TAIL_LINES, 0))
+        lines = lines[:end]
         heading = "The job's log up to its last error"
-    tail = "\n".join(lines[-LOG_TAIL_LINES:])
+    tail = "\n".join(lines[start:])
     return f"{heading}:\n{tail}"
 
 
