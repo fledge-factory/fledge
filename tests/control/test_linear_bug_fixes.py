@@ -206,6 +206,7 @@ STEP_RESULTS: dict[str, JsonValue] = {
     "clone_repo": REPO_JSON,
     "verify_opened": PR_JSON,
     "mark_ready": None,
+    "push_commits": "unchanged",
 }
 
 
@@ -264,3 +265,48 @@ async def test_a_merge_github_refuses_leaves_the_run_waiting_for_a_person(
     names = [(call.name, call.status) for call in await t.journal(store, run)]
     assert (await t.get_run(store, run)).status == "succeeded"
     assert [n for n, _ in names].count("merge_unless_merged") == 1
+
+
+async def test_the_workflow_waits_and_answers_a_comment_before_it_merges(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests.append(f"{request.method} {path}")
+        if path.endswith("/pulls/1"):
+            return httpx.Response(200, json=pull_request_json("clean"))
+        if path.endswith("check-runs"):
+            return httpx.Response(200, json={"check_runs": [PASSED_CHECK]})
+        if path.endswith("status"):
+            return httpx.Response(200, json={"statuses": []})
+        return httpx.Response(200, json=[])
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    t.WORKFLOWS[example.linear_bug_fixes.name] = example.linear_bug_fixes
+    orch = t.orchestrator(store, runner, poll_interval_seconds=0)
+    run = await t.make_run(store, example.linear_bug_fixes)
+    said = False
+
+    for _ in range(30):
+        await orch.tick()
+        calls = await t.journal(store, run)
+        if calls and calls[-1].name == "mark_ready" and not said:
+            said = True
+            comment = Event("linear.issue:1", "c1", "ann", "do not merge yet")
+            await store.add_to_inbox(run.id, comment)
+        await answer_running_step(store, runner, run)
+
+    names = [call.name for call in await t.journal(store, run)]
+    after_ready = names[names.index("mark_ready") + 1 :]
+    assert after_ready.index("fixer") < after_ready.index("merge_unless_merged")
+    inbox = await store.list_inbox(run.id)
+    assert inbox
+    assert all(item.delivered_at is not None for item in inbox)

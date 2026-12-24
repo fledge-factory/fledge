@@ -147,6 +147,7 @@ def linear_bug_fixes(run: Run) -> None:
     mark_ready(pr)
 
     # If the pull request is closed without merging, the run is cancelled.
+    session.run(until=mergeable(pr), max_rounds=20)
     # GitHub may refuse the merge for a reason the wait cannot see, such as
     # squash merging being turned off. The run then keeps answering the pull
     # request until a person merges it, or closes it, which cancels the run.
