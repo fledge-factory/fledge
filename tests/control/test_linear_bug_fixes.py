@@ -1,10 +1,12 @@
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import httpx
 import pytest
 import test_orchestrator as t
+from test_github_pulls import FakeContext, repo_json
 from test_orchestrator import runner, store  # noqa: F401 - pytest fixtures
 
 from fledge import core
@@ -92,7 +94,39 @@ async def test_a_comment_already_waiting_is_delivered_before_a_merge_could_be_se
     assert not any(request.startswith("PUT") for request in requests)
 
 
-async def test_a_wait_passes_when_github_would_allow_the_merge(
+def pull_request_json(mergeable_state: str, head: str = "abc") -> dict[str, object]:
+    return {
+        "number": 1,
+        "html_url": PULL_URL,
+        "node_id": "n",
+        "state": "open",
+        "draft": False,
+        "merged_at": None,
+        "mergeable": True,
+        "mergeable_state": mergeable_state,
+        "head": {"sha": head, "ref": "f/abc"},
+        "base": {"ref": "main"},
+    }
+
+
+FAILED_OPTIONAL_CHECK = {
+    "id": 1,
+    "name": "codecov/patch",
+    "status": "completed",
+    "conclusion": "failure",
+    "details_url": None,
+    "output": {"title": None, "summary": None},
+    "app": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("mergeable_state", "status"),
+    [("clean", "succeeded"), ("unstable", "succeeded"), ("blocked", "running")],
+)
+async def test_the_wait_passes_when_github_would_allow_the_merge(
+    mergeable_state: str,
+    status: str,
     store: t.Store,  # noqa: F811
     runner: t.FakeRunner,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -100,23 +134,10 @@ async def test_a_wait_passes_when_github_would_allow_the_merge(
     def github(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.endswith("/pulls/1"):
-            return httpx.Response(
-                200,
-                json={
-                    "number": 1,
-                    "html_url": PULL_URL,
-                    "node_id": "n",
-                    "state": "open",
-                    "draft": False,
-                    "merged_at": None,
-                    "mergeable": True,
-                    "mergeable_state": "clean",
-                    "head": {"sha": "abc", "ref": "f/abc"},
-                    "base": {"ref": "main"},
-                },
-            )
+            return httpx.Response(200, json=pull_request_json(mergeable_state))
         if path.endswith("check-runs"):
-            return httpx.Response(200, json={"check_runs": []})
+            failed = [FAILED_OPTIONAL_CHECK] if mergeable_state == "unstable" else []
+            return httpx.Response(200, json={"check_runs": failed})
         if path.endswith("status"):
             return httpx.Response(200, json={"statuses": []})
         return httpx.Response(200, json=[])
@@ -133,4 +154,31 @@ async def test_a_wait_passes_when_github_would_allow_the_merge(
     await orch.tick()
     await orch.tick()
 
-    assert (await t.get_run(store, run)).status == "succeeded"
+    assert (await t.get_run(store, run)).status == status
+
+
+def test_the_merge_step_merges_the_head_a_person_pushed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sent: list[dict[str, str]] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={"merged": True})
+        return httpx.Response(200, json=pull_request_json("clean", head="b" * 40))
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    repo = Repo(f"https://github.com/{example.REPO}", tmp_path, "f/abc", "main")
+    ctx = FakeContext(tmp_path)
+
+    example.merge_unless_merged.execute(
+        ctx, {"pr": {"repo": repo_json(repo), "number": 1, "url": PULL_URL}}
+    )
+
+    assert sent == [{"merge_method": "squash", "sha": "b" * 40}]
+    assert ctx.pull_requests == [(PULL_URL, "merged")]
