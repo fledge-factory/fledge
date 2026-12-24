@@ -102,15 +102,18 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def inbox_verdict(events: Sequence[Event]) -> JsonValue:
-    """What a wait records when a person sent guidance while the run was in it."""
-    feedback = Feedback(
-        [
-            FeedbackItem("a person overseeing this work", event.body, event.handle)
-            for event in events
-        ]
-    )
-    dumped: JsonValue = _SETTLED.dump_python(feedback, mode="json")
+def inbox_verdict(events: Sequence[Event], polled: JsonValue) -> JsonValue:
+    """What a wait records when a person sent guidance while the run was in it:
+    the guidance, then the feedback the poll of the same wait found, if any."""
+    items = [
+        FeedbackItem("a person overseeing this work", event.body, event.handle)
+        for event in events
+    ]
+    if polled is not None:
+        settled = _SETTLED.validate_python(polled)
+        if isinstance(settled, Feedback):
+            items += settled.items
+    dumped: JsonValue = _SETTLED.dump_python(Feedback(items), mode="json")
     return dumped
 
 
