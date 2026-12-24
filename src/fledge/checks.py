@@ -35,7 +35,8 @@ class Feedback:
     kind: Literal["feedback"] = "feedback"
     keep_since: bool = False
     """Set when the wait was answered without being run, so the loop looks from
-    where it did before: what the wait would have reported is still to come."""
+    where it did before: what the wait would have reported is still to come.
+    What the sources said was answered, and is not heard again."""
 
 
 @dataclass(frozen=True)
@@ -106,26 +107,28 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def inbox_verdict(events: Sequence[Event], polled: JsonValue = None) -> JsonValue:
-    """What a wait records when a person sent guidance while the run was in it.
+def settled_kind(result: JsonValue) -> str | None:
+    """The kind of verdict a poll returned, or None while it is pending."""
+    return None if result is None else _SETTLED.validate_python(result).kind
 
-    With no `polled` result the wait was not run, so that one that acts when
-    polled does not act before the agent has seen the guidance. Whatever the
-    poll found is answered with the guidance, which the loop must act on before
-    the wait may pass. A stop is not overridden.
 
-    Unless feedback from the poll comes with it, the loop keeps its `since`:
-    what the wait would have reported is still to come."""
+def inbox_verdict(
+    events: Sequence[Event], heard: JsonValue = None, *, keep_since: bool
+) -> JsonValue:
+    """What a wait records when a person sent guidance while the run was in it:
+    the guidance, then the feedback a poll of the wait or its sources found.
+
+    With `keep_since` the wait function was not run, so the loop keeps the
+    `since` it gives the wait: what the wait would have reported is still to
+    come."""
     items = [
         FeedbackItem("a person overseeing this work", event.body, event.handle)
         for event in events
     ]
-    settled = None if polled is None else _SETTLED.validate_python(polled)
-    if isinstance(settled, Stopped):
-        return polled
+    settled = None if heard is None else _SETTLED.validate_python(heard)
     if isinstance(settled, Feedback):
         items += settled.items
-    feedback = Feedback(items, keep_since=not isinstance(settled, Feedback))
+    feedback = Feedback(items, keep_since=keep_since)
     dumped: JsonValue = _SETTLED.dump_python(feedback, mode="json")
     return dumped
 
@@ -206,36 +209,29 @@ class _WaitCheck:
     kwargs: Mapping[str, object]
     poll_interval: timedelta | None
 
-    def evaluate(
-        self,
-        since: datetime,
-        sources: Sequence[Source] = (),
-        *,
-        hear_when_passed: bool = False,
-    ) -> Settled:
-        """With `sources`, what they report is feedback too, until the wait settles.
-
-        A wait that passes settles regardless, unless `hear_when_passed`: the
-        caller has not heard them since before the wait's last answer."""
+    def evaluate(self, since: datetime, sources: Sequence[Source] = ()) -> Settled:
+        """With `sources`, what they report is feedback too, until the wait settles."""
         run = engine.current_run()
 
         def poll(
             started_at: datetime,
             record_merge: Callable[[datetime], None],
             record_pull_request: Callable[[str, PullRequestState, str], None],
+            *,
+            act: bool = True,
         ) -> JsonValue:
-            ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
-            verdict = self.fn(ctx, *self.args, **self.kwargs)
-            if not isinstance(verdict, Stopped) and (
-                hear_when_passed or not isinstance(verdict, Passed)
-            ):
+            if act:
+                ctx = WaitContext(
+                    run, since, started_at, record_merge, record_pull_request
+                )
+                verdict = self.fn(ctx, *self.args, **self.kwargs)
+            else:
+                verdict = Pending()
+            if not isinstance(verdict, Passed | Stopped):
                 heard = _heard(sources, since)
                 if isinstance(verdict, Feedback):
                     heard += verdict.items
-                if heard:
-                    verdict = Feedback(heard)
-                elif not isinstance(verdict, Passed):
-                    verdict = Pending()
+                verdict = Feedback(heard) if heard else Pending()
             if isinstance(verdict, Pending):
                 return None
             dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")
@@ -262,13 +258,7 @@ def events(ctx: WaitContext) -> Verdict:
     return Passed()
 
 
-def evaluate_with(
-    check: Check,
-    since: datetime,
-    sources: Sequence[Source],
-    *,
-    hear_when_passed: bool = False,
-) -> Settled:
+def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> Settled:
     """Evaluate `check` once, with what `sources` report since `since` as
     feedback too.
 
@@ -280,14 +270,16 @@ def evaluate_with(
     if not sources:
         return check.evaluate(since)
     if isinstance(check, _WaitCheck):
-        return check.evaluate(since, sources, hear_when_passed=hear_when_passed)
+        return check.evaluate(since, sources)
 
     def poll(
         started_at: datetime,
         record_merge: Callable[[datetime], None],
         record_pull_request: Callable[[str, PullRequestState, str], None],
+        *,
+        act: bool = True,
     ) -> JsonValue:
-        del started_at, record_merge, record_pull_request
+        del started_at, record_merge, record_pull_request, act
         heard = _heard(sources, since)
         verdict = Feedback(heard) if heard else Passed()
         dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")

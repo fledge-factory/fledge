@@ -43,6 +43,9 @@ class Session:
     session writes on its handles. Two sessions of a run need different names."""
     since: datetime
     """Up to when the session has been given what was said on its handles."""
+    heard_since: datetime | None = None
+    """Up to when the handles were heard, if later than `since`: a wait answered
+    without being run keeps `since` but has heard the handles."""
     handles: list[Handle] = field(default_factory=list)
     seen: dict[str, str] = field(default_factory=dict)
     """What a handle last showed the session, by the handle's key. A handle
@@ -158,21 +161,20 @@ class Session:
         rounds, and RunStopped if it says the run should stop.
         """
         rounds = 0
-        kept_since = False
         while True:
             with engine.answered_by([handle.key for handle in self.handles]):
                 verdict = evaluate_with(
                     until,
                     self.since,
                     [self._hear(handle) for handle in self.handles],
-                    hear_when_passed=kept_since,
                 )
             if isinstance(verdict, Passed):
                 return
             if isinstance(verdict, Stopped):
                 raise RunStopped
-            kept_since = verdict.keep_since
-            if not kept_since:
+            if verdict.keep_since:
+                self.heard_since = engine.clock()
+            else:
                 self.since = engine.clock()
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")
@@ -197,6 +199,8 @@ class _Heard:
     handle: Handle
 
     def __call__(self, since: datetime) -> list[FeedbackItem]:
+        if self.session.heard_since is not None:
+            since = max(since, self.session.heard_since)
         return [
             item
             for item in self.handle.events(self.session, since)

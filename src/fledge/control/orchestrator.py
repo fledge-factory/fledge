@@ -21,6 +21,7 @@ from fledge.control.runner.base import ContainerState, Runner, StepSpec
 from fledge.control.settings import Settings
 from fledge.control.store import (
     CallRow,
+    InboxItem,
     RunRow,
     Store,
     TerminalRunStatus,
@@ -283,16 +284,16 @@ class Orchestrator:
     async def _poll(
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
     ) -> JsonValue:
-        # InboxItem from a person answers a wait of the run, without running
-        # it: a wait that acts when polled (merging, say) must not act before
-        # the agent has seen guidance that is already waiting. With several
-        # waits in flight, guidance that more than one may claim goes to
-        # whichever is polled first.
-        guidance = await self._store.claim_inbox(run.id, call.handles)
-        if guidance:
-            return checks.inbox_verdict([g.event for g in guidance])
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
+        # InboxItem from a person answers a wait of the run. With several
+        # waits in flight, guidance that more than one may claim goes to
+        # whichever is polled first. A wait that acts when polled (merging,
+        # say) must not act before the agent has seen guidance that is already
+        # waiting, so it is answered without running the wait.
+        guidance = await self._store.claim_inbox(run.id, call.handles)
+        if guidance:
+            return await self._answer(run, call, started_at, guidance)
         merges: list[datetime] = []
         pull_requests: list[tuple[str, PullRequestState, str]] = []
         result = await asyncio.to_thread(
@@ -310,10 +311,33 @@ class Orchestrator:
         # Guidance that arrived during the poll must be seen before the wait
         # passes. It is claimed after the poll so that a poll that raises
         # leaves it in the inbox.
+        kind = checks.settled_kind(result)
+        if kind == "stopped":
+            return result
         guidance = await self._store.claim_inbox(run.id, call.handles)
-        if guidance:
-            return checks.inbox_verdict([g.event for g in guidance], result)
-        return result
+        if not guidance:
+            return result
+        if kind == "feedback":
+            return checks.inbox_verdict(
+                [g.event for g in guidance], result, keep_since=False
+            )
+        return await self._answer(run, call, started_at, guidance)
+
+    async def _answer(
+        self,
+        run: RunRow,
+        call: engine.PendingCall,
+        started_at: datetime,
+        guidance: Sequence[InboxItem],
+    ) -> JsonValue:
+        """Answer the wait with guidance and what its sources said, without
+        running the wait."""
+        if call.poll is None:
+            raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
+        heard = await asyncio.to_thread(
+            call.poll, started_at, _ignore_merge, _ignore_pull_request, act=False
+        )
+        return checks.inbox_verdict([g.event for g in guidance], heard, keep_since=True)
 
     async def _check_running_step(self, step_run: CallRow) -> None:
         state = await self._runner.step_state(step_run.id)
@@ -371,6 +395,14 @@ class Orchestrator:
             return
         message = f"run {status}" + (f": {error}" if error else "")
         await self._store.append_event(run.id, "state", message)
+
+
+def _ignore_merge(at: datetime) -> None:
+    del at
+
+
+def _ignore_pull_request(url: str, state: PullRequestState, head: str) -> None:
+    del url, state, head
 
 
 def _label(step_run: CallRow) -> str:

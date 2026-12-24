@@ -138,7 +138,7 @@ class _Ticket:
 
 
 PULL = "test.pull:1"
-PULL_COMMENTS: list[FeedbackItem] = []
+PULL_COMMENTS: list[tuple[datetime, FeedbackItem]] = []
 
 
 @dataclass(frozen=True)
@@ -146,8 +146,8 @@ class _Pull(_Ticket):
     key: str = PULL
 
     def events(self, session: Session, since: datetime) -> list[FeedbackItem]:
-        del session, since
-        return list(PULL_COMMENTS)
+        del session
+        return [item for at, item in PULL_COMMENTS if at > since]
 
 
 @workflow(trigger=_NoTrigger())
@@ -285,6 +285,15 @@ def review_until_green(run: core.Run) -> None:
 
 
 @workflow(trigger=_NoTrigger())
+def review_one_round(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.connect(_Pull())
+    session.run(until=green_when_told(), max_rounds=1)
+
+
+@workflow(trigger=_NoTrigger())
 def session_and_step(run: core.Run) -> None:
     parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
 
@@ -303,6 +312,7 @@ WORKFLOWS = {
         until_reviewed,
         merge_when_green,
         review_until_green,
+        review_one_round,
         session_until_green,
         session_on_ticket_and_pull,
         sandboxed,
@@ -905,7 +915,7 @@ async def test_a_pull_request_comment_with_guidance_is_delivered_once(
     run = await make_run(store, session_on_ticket_and_pull)
     await orch.tick()
     await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
-    PULL_COMMENTS.append(FeedbackItem("bob", "rename it", PULL))
+    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "rename it", PULL)))
 
     await orch.tick()
     await orch.tick()
@@ -950,7 +960,9 @@ async def test_a_pull_request_comment_is_delivered_before_the_wait_passes(
     run = await make_run(store, review_until_green)
     await orch.tick()
     await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
-    PULL_COMMENTS.append(FeedbackItem("bob", "this deletes user data", PULL))
+    PULL_COMMENTS.append(
+        (datetime.now(UTC), FeedbackItem("bob", "this deletes user data", PULL))
+    )
     await orch.tick()
     await orch.tick()
     CI_GREEN.append(True)
@@ -974,7 +986,7 @@ async def test_a_wait_that_passes_ends_the_loop_despite_a_comment_on_a_handle(
 ) -> None:
     orch = orchestrator(store, runner)
     run = await make_run(store, review_until_green)
-    PULL_COMMENTS.append(FeedbackItem("bob", "LGTM", PULL))
+    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "LGTM", PULL)))
     CI_GREEN.append(True)
 
     await orch.tick()
@@ -984,6 +996,32 @@ async def test_a_wait_that_passes_ends_the_loop_despite_a_comment_on_a_handle(
     CI_GREEN.clear()
     assert [call.kind for call in await journal(store, run)] == ["wait"]
     assert (await get_run(store, run)).status == "succeeded"
+
+
+async def test_a_comment_after_guidance_does_not_fail_a_run_whose_check_passes(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, review_one_round)
+    await orch.tick()
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
+    await orch.tick()
+    await orch.tick()
+    CI_GREEN.append(True)
+    PULL_COMMENTS.append((datetime.now(UTC), FeedbackItem("bob", "LGTM", PULL)))
+    await report(
+        store,
+        runner,
+        await latest_call(store, run),
+        {"message": "done", "structured": None, "evidence": {}},
+    )
+    await orch.tick()
+    await orch.tick()
+
+    PULL_COMMENTS.clear()
+    CI_GREEN.clear()
+    assert (await get_run(store, run)).status == "succeeded"
+    assert [call.name for call in await journal(store, run)].count("fixer") == 1
 
 
 async def test_a_wait_answered_by_guidance_records_when_it_was_answered(
