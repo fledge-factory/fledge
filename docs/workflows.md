@@ -182,7 +182,7 @@ if reproduction.latest().result == "reproduced":
 
 The fields are yours to choose, and so is what the workflow does with them.
 Each version is shown on the run page. For free-form evidence leave the type
-out, and the agent records Markdown and images. To let the agent take
+out, and the agent records text and images. To let the agent take
 screenshots, [give it a browser](#give-an-agent-a-browser).
 
 With `required=True` every `prompt` and every round of `run` ends with a new

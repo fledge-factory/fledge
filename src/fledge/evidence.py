@@ -60,7 +60,6 @@ class Note:
     """Evidence collected without a type of its own."""
 
     body: str
-    """Markdown."""
     images: list[Image] = field(default_factory=list)
 
 
@@ -148,7 +147,7 @@ class Evidence[T]:
                 f"Record {self.name!r}, evidence of what you did or found, for "
                 "the people following this work. Recording it again adds a "
                 "newer version. Commit your changes first: the evidence is "
-                "shown with the commit it is about. Text can be Markdown."
+                "shown with the commit it is about. Write plain text, not Markdown."
             ),
             input_schema=self._schema(),
             handle=f"evidence:{self.name}",
@@ -403,7 +402,7 @@ def _labelled(name: str, value: Outline) -> str:
         nested = [_bullet(_labelled(name, part)) for name, part in value.fields]
         return "\n".join([f"**{name}:**", "", *nested])
     body = markdown(value)
-    # A list, a code block or a table has to start on a line of its own.
+    # A list has to start on a line of its own, and long text reads better there.
     separator = "\n\n" if isinstance(value, Items) or "\n" in body else " "
     return f"**{name}:**{separator}{body}"
 
