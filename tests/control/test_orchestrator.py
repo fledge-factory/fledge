@@ -1,3 +1,5 @@
+import asyncio
+import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -240,6 +242,48 @@ def until_reviewed(run: core.Run) -> None:
         fix(render_feedback(feedback))
 
 
+POLL_ENTERED = threading.Event()
+POLL_RELEASE = threading.Event()
+
+
+@wait
+def slow_green(ctx: WaitContext) -> Verdict:
+    POLL_ENTERED.set()
+    POLL_RELEASE.wait(5)
+    return Passed()
+
+
+@step
+def merge_it(ctx: StepContext) -> None:
+    raise AssertionError("steps run in a container, not in the control plane")
+
+
+@workflow(trigger=_NoTrigger())
+def merge_when_green(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.run(until=slow_green(), max_rounds=3)
+    merge_it()
+
+
+CI_GREEN: list[bool] = []
+
+
+@wait(poll_interval=timedelta(0))
+def green_when_told(ctx: WaitContext) -> Verdict:
+    return Passed() if CI_GREEN else Pending()
+
+
+@workflow(trigger=_NoTrigger())
+def review_until_green(run: core.Run) -> None:
+    repo = Repo(run.work.repo_url, Path("/w/repo"), "fledge/abc", "main")
+    session = Agent("fixer", _Harness()).session(repo)
+    session.connect(_Ticket())
+    session.connect(_Pull())
+    session.run(until=green_when_told(), max_rounds=5)
+
+
 @workflow(trigger=_NoTrigger())
 def session_and_step(run: core.Run) -> None:
     parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
@@ -257,6 +301,8 @@ WORKFLOWS = {
         until_green,
         until_eager_green,
         until_reviewed,
+        merge_when_green,
+        review_until_green,
         session_until_green,
         session_on_ticket_and_pull,
         sandboxed,
@@ -876,6 +922,51 @@ async def test_a_pull_request_comment_with_guidance_is_delivered_once(
     results = [str(call.result) for call in await journal(store, run)]
     assert sum("use tabs" in result for result in results) == 1
     assert sum("rename it" in result for result in results) == 1
+
+
+async def test_guidance_sent_during_a_poll_is_seen_before_the_wait_passes(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, merge_when_green)
+    POLL_ENTERED.clear()
+    POLL_RELEASE.clear()
+    tick = asyncio.create_task(orch.tick())
+    assert await asyncio.to_thread(POLL_ENTERED.wait, 5)
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "do not merge yet"))
+    POLL_RELEASE.set()
+    await tick
+
+    await orch.tick()
+
+    assert (await latest_call(store, run)).name != "merge_it"
+    assert "do not merge yet" in str((await journal(store, run))[0].result)
+
+
+async def test_a_pull_request_comment_is_delivered_before_the_wait_passes(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, review_until_green)
+    await orch.tick()
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "use tabs"))
+    PULL_COMMENTS.append(FeedbackItem("bob", "this deletes user data", PULL))
+    await orch.tick()
+    await orch.tick()
+    CI_GREEN.append(True)
+    await report(
+        store,
+        runner,
+        await latest_call(store, run),
+        {"message": "done", "structured": None, "evidence": {}},
+    )
+    await orch.tick()
+    await orch.tick()
+
+    PULL_COMMENTS.clear()
+    CI_GREEN.clear()
+    results = [str(call.result) for call in await journal(store, run)]
+    assert sum("this deletes user data" in result for result in results) == 1
 
 
 async def test_a_wait_answered_by_guidance_records_when_it_was_answered(

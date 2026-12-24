@@ -307,6 +307,12 @@ class Orchestrator:
             await self._store.record_merge(run.id, at)
         for url, state, head in pull_requests:
             await self._store.record_pull_request(run.id, url, state, head)
+        # Guidance that arrived during the poll must be seen before the wait
+        # passes. It is claimed after the poll so that a poll that raises
+        # leaves it in the inbox.
+        guidance = await self._store.claim_inbox(run.id, call.handles)
+        if guidance:
+            return checks.inbox_verdict([g.event for g in guidance], result)
         return result
 
     async def _check_running_step(self, step_run: CallRow) -> None:

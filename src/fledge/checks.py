@@ -106,18 +106,26 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def inbox_verdict(events: Sequence[Event]) -> JsonValue:
+def inbox_verdict(events: Sequence[Event], polled: JsonValue = None) -> JsonValue:
     """What a wait records when a person sent guidance while the run was in it.
 
-    The wait is not run, so that one that acts when polled does not act before
-    the agent has seen the guidance."""
-    feedback = Feedback(
-        [
-            FeedbackItem("a person overseeing this work", event.body, event.handle)
-            for event in events
-        ],
-        keep_since=True,
-    )
+    With no `polled` result the wait was not run, so that one that acts when
+    polled does not act before the agent has seen the guidance. Whatever the
+    poll found is answered with the guidance, which the loop must act on before
+    the wait may pass. A stop is not overridden.
+
+    Unless feedback from the poll comes with it, the loop keeps its `since`:
+    what the wait would have reported is still to come."""
+    items = [
+        FeedbackItem("a person overseeing this work", event.body, event.handle)
+        for event in events
+    ]
+    settled = None if polled is None else _SETTLED.validate_python(polled)
+    if isinstance(settled, Stopped):
+        return polled
+    if isinstance(settled, Feedback):
+        items += settled.items
+    feedback = Feedback(items, keep_since=not isinstance(settled, Feedback))
     dumped: JsonValue = _SETTLED.dump_python(feedback, mode="json")
     return dumped
 
@@ -209,11 +217,14 @@ class _WaitCheck:
         ) -> JsonValue:
             ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
             verdict = self.fn(ctx, *self.args, **self.kwargs)
-            if not isinstance(verdict, Passed | Stopped):
+            if not isinstance(verdict, Stopped):
                 heard = _heard(sources, since)
                 if isinstance(verdict, Feedback):
                     heard += verdict.items
-                verdict = Feedback(heard) if heard else Pending()
+                if heard:
+                    verdict = Feedback(heard)
+                elif not isinstance(verdict, Passed):
+                    verdict = Pending()
             if isinstance(verdict, Pending):
                 return None
             dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")
