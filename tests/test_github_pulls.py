@@ -1200,7 +1200,8 @@ def test_checks_green_reports_a_failure_with_its_log_tail_without_waiting(
 
 
 def test_checks_green_ends_the_log_at_the_failed_steps_error(repo: Repo) -> None:
-    cleanup = [f"cleanup {n}" for n in range(60)]
+    stamp = "2026-12-24T10:00:00.0000000Z"
+    cleanup = [f"{stamp} cleanup {n}" for n in range(60)]
     log = ["ruff: 2 errors", "##[error]Process completed with exit code 1.", *cleanup]
     github = FakeGitHub(
         check_runs=[check_run(7, "lint", conclusion="failure")],
@@ -2089,3 +2090,26 @@ def test_each_push_stops_the_run_when_the_pull_request_is_closed(repo: Repo) -> 
 
     assert outcome == engine.Cancelled()
     assert seen == [SHA]
+
+
+def test_multiline_error_is_kept(repo: Repo) -> None:
+    log = "\n".join(
+        [
+            "2026-12-24T10:00:00.1000000Z ##[endgroup]",
+            '2026-12-24T10:00:01.0000000Z ##[error]No release type found in "Add thing".',
+            "",
+            "Available types:",
+            " - feat",
+            "2026-12-24T10:00:01.2000000Z Cleaning up orphan processes",
+        ]
+    )
+    github = FakeGitHub(
+        check_runs=[check_run(7, "title", conclusion="failure")], logs={7: log}
+    )
+
+    verdict = pulls.ci_verdict(github.client(), pull_request(repo), SINCE, SINCE)
+
+    assert isinstance(verdict, Feedback)
+    [item] = verdict.items
+    assert " - feat" in item.body
+    assert "Cleaning up" not in item.body
