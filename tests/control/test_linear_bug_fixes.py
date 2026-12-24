@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -214,22 +215,33 @@ async def answer_running_step(
     store: t.Store,  # noqa: F811
     runner: t.FakeRunner,  # noqa: F811
     run: t.RunRow,
+    workspace: Path | None = None,
 ) -> None:
-    """Report the run's running step as the container would; a merge is refused."""
+    """Report the run's running step as the container would.
+
+    A merge step is refused outright, unless it is given a workspace to run in."""
     calls = await t.journal(store, run)
     if not calls or calls[-1].kind != "step" or calls[-1].status != "running":
         return
     call = calls[-1]
-    if call.name == "merge_unless_merged":
+    if call.name == "merge_unless_merged" and workspace is not None:
+        try:
+            example.merge_unless_merged.execute(FakeContext(workspace), call.args)
+        except RuntimeError as err:
+            await store.finish_call(call.id, "failed", error=str(err))
+        else:
+            await t.report(store, runner, call)
+    elif call.name == "merge_unless_merged":
         await store.finish_call(call.id, "failed", error="refused")
     else:
         await t.report(store, runner, call, STEP_RESULTS.get(call.name, AGENT_TURN))
 
 
-async def test_a_merge_github_refuses_leaves_the_run_waiting_for_a_person(
+async def test_a_merge_github_keeps_refusing_leaves_the_run_waiting_for_a_person(
     store: t.Store,  # noqa: F811
     runner: t.FakeRunner,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     merged_at: list[str] = []
 
@@ -260,11 +272,11 @@ async def test_a_merge_github_refuses_leaves_the_run_waiting_for_a_person(
         if tick == 25:
             merged_at.append("2026-12-24T00:00:00Z")
         await orch.tick()
-        await answer_running_step(store, runner, run)
+        await answer_running_step(store, runner, run, tmp_path)
 
     names = [(call.name, call.status) for call in await t.journal(store, run)]
     assert (await t.get_run(store, run)).status == "succeeded"
-    assert [n for n, _ in names].count("merge_unless_merged") == 1
+    assert names.count(("merge_unless_merged", "failed")) == 1
 
 
 async def test_the_workflow_waits_and_answers_a_comment_before_it_merges(
@@ -310,3 +322,51 @@ async def test_the_workflow_waits_and_answers_a_comment_before_it_merges(
     inbox = await store.list_inbox(run.id)
     assert inbox
     assert all(item.delivered_at is not None for item in inbox)
+
+
+async def test_a_merge_github_refuses_once_is_tried_again(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    merge_requests: list[int] = []
+    merged_at: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pulls/1/merge"):
+            merge_requests.append(1)
+            if len(merge_requests) == 1:
+                return httpx.Response(
+                    405, json={"message": "Base branch was modified."}
+                )
+            merged_at.append("2026-12-24T00:00:00Z")
+            return httpx.Response(200, json={})
+        if path.endswith("/pulls/1"):
+            state = pull_request_json("clean")
+            if merged_at:
+                state |= {"state": "closed", "merged_at": merged_at[0]}
+            return httpx.Response(200, json=state)
+        if path.endswith("check-runs"):
+            return httpx.Response(200, json={"check_runs": [PASSED_CHECK]})
+        if path.endswith("status"):
+            return httpx.Response(200, json={"statuses": []})
+        return httpx.Response(200, json=[])
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setattr(example, "RETRY_DELAY", timedelta(0))
+    t.WORKFLOWS[example.linear_bug_fixes.name] = example.linear_bug_fixes
+    orch = t.orchestrator(store, runner, poll_interval_seconds=0)
+    run = await t.make_run(store, example.linear_bug_fixes)
+
+    for _ in range(40):
+        await orch.tick()
+        await answer_running_step(store, runner, run, tmp_path)
+
+    assert len(merge_requests) == 2
+    assert (await t.get_run(store, run)).status == "succeeded"
