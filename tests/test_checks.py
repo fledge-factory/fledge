@@ -434,7 +434,8 @@ def test_guidance_recorded_for_a_wait_arrives_as_feedback(tmp_path: Path) -> Non
                 [
                     Event("web", "w1", "ann", "use tabs"),
                     Event("linear.issue:1", "c1", "bob", "add a test"),
-                ]
+                ],
+                None,
             ),
             PASSED,
         ],
