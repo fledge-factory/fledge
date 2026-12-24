@@ -969,6 +969,23 @@ async def test_a_pull_request_comment_is_delivered_before_the_wait_passes(
     assert sum("this deletes user data" in result for result in results) == 1
 
 
+async def test_a_wait_that_passes_ends_the_loop_despite_a_comment_on_a_handle(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, review_until_green)
+    PULL_COMMENTS.append(FeedbackItem("bob", "LGTM", PULL))
+    CI_GREEN.append(True)
+
+    await orch.tick()
+    await orch.tick()
+
+    PULL_COMMENTS.clear()
+    CI_GREEN.clear()
+    assert [call.kind for call in await journal(store, run)] == ["wait"]
+    assert (await get_run(store, run)).status == "succeeded"
+
+
 async def test_a_wait_answered_by_guidance_records_when_it_was_answered(
     store: Store, runner: FakeRunner
 ) -> None:

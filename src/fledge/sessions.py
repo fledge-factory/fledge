@@ -158,16 +158,21 @@ class Session:
         rounds, and RunStopped if it says the run should stop.
         """
         rounds = 0
+        kept_since = False
         while True:
             with engine.answered_by([handle.key for handle in self.handles]):
                 verdict = evaluate_with(
-                    until, self.since, [self._hear(handle) for handle in self.handles]
+                    until,
+                    self.since,
+                    [self._hear(handle) for handle in self.handles],
+                    hear_when_passed=kept_since,
                 )
             if isinstance(verdict, Passed):
                 return
             if isinstance(verdict, Stopped):
                 raise RunStopped
-            if not verdict.keep_since:
+            kept_since = verdict.keep_since
+            if not kept_since:
                 self.since = engine.clock()
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")

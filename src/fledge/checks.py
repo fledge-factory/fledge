@@ -206,8 +206,17 @@ class _WaitCheck:
     kwargs: Mapping[str, object]
     poll_interval: timedelta | None
 
-    def evaluate(self, since: datetime, sources: Sequence[Source] = ()) -> Settled:
-        """With `sources`, what they report is feedback too, until the wait settles."""
+    def evaluate(
+        self,
+        since: datetime,
+        sources: Sequence[Source] = (),
+        *,
+        hear_when_passed: bool = False,
+    ) -> Settled:
+        """With `sources`, what they report is feedback too, until the wait settles.
+
+        A wait that passes settles regardless, unless `hear_when_passed`: the
+        caller has not heard them since before the wait's last answer."""
         run = engine.current_run()
 
         def poll(
@@ -217,7 +226,9 @@ class _WaitCheck:
         ) -> JsonValue:
             ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
             verdict = self.fn(ctx, *self.args, **self.kwargs)
-            if not isinstance(verdict, Stopped):
+            if not isinstance(verdict, Stopped) and (
+                hear_when_passed or not isinstance(verdict, Passed)
+            ):
                 heard = _heard(sources, since)
                 if isinstance(verdict, Feedback):
                     heard += verdict.items
@@ -251,7 +262,13 @@ def events(ctx: WaitContext) -> Verdict:
     return Passed()
 
 
-def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> Settled:
+def evaluate_with(
+    check: Check,
+    since: datetime,
+    sources: Sequence[Source],
+    *,
+    hear_when_passed: bool = False,
+) -> Settled:
     """Evaluate `check` once, with what `sources` report since `since` as
     feedback too.
 
@@ -263,7 +280,7 @@ def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> S
     if not sources:
         return check.evaluate(since)
     if isinstance(check, _WaitCheck):
-        return check.evaluate(since, sources)
+        return check.evaluate(since, sources, hear_when_passed=hear_when_passed)
 
     def poll(
         started_at: datetime,
