@@ -931,6 +931,14 @@ class Store:
                 await cur.fetchall(), key=lambda row: (row.created_at, str(row.id))
             )
 
+    async def unclaim_inbox(self, ids: Sequence[UUID]) -> None:
+        """Mark guidance returned by `claim_inbox` undelivered again."""
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "UPDATE inbox SET delivered_at = NULL WHERE id = ANY(%s)",
+                (list(ids),),
+            )
+
     async def list_inbox(self, run_id: UUID) -> list[InboxItem]:
         """Oldest first, delivered or not."""
         async with (

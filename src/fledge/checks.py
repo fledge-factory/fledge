@@ -201,9 +201,16 @@ class _WaitCheck:
             started_at: datetime,
             record_merge: Callable[[datetime], None],
             record_pull_request: Callable[[str, PullRequestState, str], None],
+            *,
+            act: bool = True,
         ) -> JsonValue:
-            ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
-            verdict = self.fn(ctx, *self.args, **self.kwargs)
+            if act:
+                ctx = WaitContext(
+                    run, since, started_at, record_merge, record_pull_request
+                )
+                verdict = self.fn(ctx, *self.args, **self.kwargs)
+            else:
+                verdict = Pending()
             if not isinstance(verdict, Passed | Stopped):
                 heard = _heard(sources, since)
                 if isinstance(verdict, Feedback):
@@ -253,8 +260,10 @@ def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> S
         started_at: datetime,
         record_merge: Callable[[datetime], None],
         record_pull_request: Callable[[str, PullRequestState, str], None],
+        *,
+        act: bool = True,
     ) -> JsonValue:
-        del started_at, record_merge, record_pull_request
+        del started_at, record_merge, record_pull_request, act
         heard = _heard(sources, since)
         verdict = Feedback(heard) if heard else Passed()
         dumped: JsonValue = _SETTLED.dump_python(verdict, mode="json")

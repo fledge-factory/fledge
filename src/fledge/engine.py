@@ -29,17 +29,24 @@ logger = logging.getLogger(__name__)
 
 CallKind = Literal["step", "wait"]
 
-WaitPoll = Callable[
-    [
-        datetime,
-        Callable[[datetime], None],
-        Callable[[str, PullRequestState, str], None],
-    ],
-    JsonValue,
-]
-"""Evaluates a wait once, given when the wait began, what to call with the time
-the run's pull request merged, and what to call with a pull request's URL and
-state, if the wait finds those out."""
+
+class WaitPoll(Protocol):
+    """Evaluates a wait once, given when the wait began, what to call with the
+    time the run's pull request merged, and what to call with a pull request's
+    URL and state, if the wait finds those out.
+
+    With `act` false only what the wait's sources report is heard: the wait
+    itself is not run, so it cannot do anything, and the result is never
+    pending."""
+
+    def __call__(
+        self,
+        started_at: datetime,
+        record_merge: Callable[[datetime], None],
+        record_pull_request: Callable[[str, PullRequestState, str], None],
+        *,
+        act: bool = True,
+    ) -> JsonValue: ...
 
 
 class StepFailed(Exception):  # noqa: N818 - named for what a workflow author catches

@@ -294,6 +294,9 @@ async def test_guidance(store: Store) -> None:
     assert [g.id for g in history] == [*(g.id for g in claimed), late.id]
     assert all(g.delivered_at is not None for g in history)
 
+    await store.unclaim_inbox([late.id])
+    assert [g.id for g in await store.claim_inbox(run.id, [])] == [late.id]
+
 
 async def test_guidance_on_a_connected_handle_goes_only_to_its_session(
     store: Store,

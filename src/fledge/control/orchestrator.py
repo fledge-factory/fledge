@@ -285,27 +285,34 @@ class Orchestrator:
     ) -> JsonValue:
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
+        # InboxItem from a person answers a wait of the run. With several waits
+        # in flight, guidance that more than one may claim goes to whichever
+        # is polled first. It is claimed before the poll so that a wait that
+        # acts when polled (merging, say) does not act before the agent has
+        # seen it: the wait is not run then, only its sources are heard, and
+        # the guidance is answered together with what they heard, so that the
+        # session does not move past it.
+        guidance = await self._store.claim_inbox(run.id, call.handles)
         merges: list[datetime] = []
         pull_requests: list[tuple[str, PullRequestState, str]] = []
-        result = await asyncio.to_thread(
-            call.poll,
-            started_at,
-            merges.append,
-            lambda *pull_request: pull_requests.append(pull_request),
-        )
+        try:
+            result = await asyncio.to_thread(
+                call.poll,
+                started_at,
+                merges.append,
+                lambda *pull_request: pull_requests.append(pull_request),
+                act=not guidance,
+            )
+        except Exception:
+            # Left in the inbox for the next poll.
+            await self._store.unclaim_inbox([g.id for g in guidance])
+            raise
         # Stored before the wait is finished: once it is, replay returns its
         # recorded verdict and never polls it again.
         for at in merges:
             await self._store.record_merge(run.id, at)
         for url, state, head in pull_requests:
             await self._store.record_pull_request(run.id, url, state, head)
-        # InboxItem from a person answers a wait of the run. With several waits
-        # in flight, guidance that more than one may claim goes to whichever
-        # is polled first. It is claimed after the poll so that a poll that
-        # raises leaves it in the inbox, and it is answered together with what
-        # the poll heard: the session moves on from this answer, and what the
-        # poll heard would be older than where it moves to.
-        guidance = await self._store.claim_inbox(run.id, call.handles)
         if guidance:
             return checks.inbox_verdict([g.event for g in guidance], result)
         return result

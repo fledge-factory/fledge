@@ -780,6 +780,33 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     assert [g.body for g in await store.claim_inbox(run.id, [TICKET])] == ["and docs"]
 
 
+async def test_guidance_is_delivered_before_a_wait_can_act(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, session_until_green)
+    await orch.tick()
+    await store.add_to_inbox(run.id, Event(TICKET, "c1", "ann", "wait, no"))
+    VERDICTS.append(Passed())
+
+    await orch.tick()
+
+    waited = await latest_call(store, run)
+    assert [Passed()] == VERDICTS
+    VERDICTS.clear()
+    assert waited.result == {
+        "kind": "feedback",
+        "items": [
+            {
+                "author": "a person overseeing this work",
+                "body": "wait, no",
+                "handle": TICKET,
+                "sender": None,
+            }
+        ],
+    }
+
+
 async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(
     store: Store, runner: FakeRunner
 ) -> None:
