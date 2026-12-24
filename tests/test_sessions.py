@@ -106,6 +106,7 @@ def feedback(
 ) -> JsonValue:
     return {
         "kind": "feedback",
+        "keep_since": False,
         "items": [{"author": "ann", "body": body, "handle": handle, "sender": sender}],
     }
 
@@ -257,6 +258,7 @@ def test_a_wait_reports_what_others_said_on_the_sessions_handles() -> None:
     assert outcome.call.name == "approved"
     assert poll_of(outcome.call) == {
         "kind": "feedback",
+        "keep_since": False,
         "items": [
             {
                 "author": "reviewer",

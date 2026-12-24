@@ -167,7 +167,8 @@ class Session:
                 return
             if isinstance(verdict, Stopped):
                 raise RunStopped
-            self.since = engine.clock()
+            if not verdict.keep_since:
+                self.since = engine.clock()
             if rounds == max_rounds:
                 raise RoundsExhausted(f"still not passing after {max_rounds} rounds")
             rounds += 1

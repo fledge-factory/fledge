@@ -613,11 +613,8 @@ class Store:
         status: TerminalCallStatus,
         result: JsonValue = None,
         error: str | None = None,
-        finished_at: datetime | None = None,
     ) -> bool:
         """Record the call's outcome if it is still running.
-
-        `finished_at` is now unless given.
 
         False means an outcome was already recorded (for example a cancel or
         timeout) and this one was discarded.
@@ -625,8 +622,8 @@ class Store:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 "UPDATE calls SET status = %s, result = %s, error = %s, "
-                "finished_at = coalesce(%s, now()) WHERE id = %s AND status = 'running'",
-                (status, Jsonb(result), error, finished_at, call_id),
+                "finished_at = now() WHERE id = %s AND status = 'running'",
+                (status, Jsonb(result), error, call_id),
             )
             return cur.rowcount == 1
 
@@ -933,20 +930,6 @@ class Store:
             return sorted(
                 await cur.fetchall(), key=lambda row: (row.created_at, str(row.id))
             )
-
-    async def has_guidance(self, run_id: UUID, connected: Sequence[str]) -> bool:
-        """Whether `claim_inbox` with the same arguments would return anything."""
-        async with self._pool.connection() as conn:
-            cur = await conn.execute(
-                "SELECT EXISTS (SELECT 1 FROM inbox "
-                "WHERE run_id = %s AND delivered_at IS NULL "
-                "AND (handle = ANY(%s) OR handle NOT IN ("
-                "SELECT handle FROM connected_handles WHERE run_id = %s)))",
-                (run_id, list(connected), run_id),
-            )
-            row = _one(await cur.fetchone())
-        exists: bool = row[0]
-        return exists
 
     async def list_inbox(self, run_id: UUID) -> list[InboxItem]:
         """Oldest first, delivered or not."""

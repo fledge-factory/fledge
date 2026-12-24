@@ -56,7 +56,11 @@ STOPPED: JsonValue = {"kind": "stopped"}
 
 
 def feedback(body: str) -> JsonValue:
-    return {"kind": "feedback", "items": [{"author": "ci", "body": body}]}
+    return {
+        "kind": "feedback",
+        "keep_since": False,
+        "items": [{"author": "ci", "body": body}],
+    }
 
 
 def finished_at(position: int) -> datetime:
@@ -297,6 +301,7 @@ def test_a_check_is_a_container_call_with_its_arguments(tmp_path: Path) -> None:
 def feedback_from(body: str) -> JsonValue:
     return {
         "kind": "feedback",
+        "keep_since": False,
         "items": [
             {"author": "file_exists", "body": body, "handle": None, "sender": None}
         ],
@@ -355,6 +360,7 @@ def test_a_wait_polls_none_while_pending_and_json_once_settled(
     verdict.write_text("feedback")
     assert call.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
+        "keep_since": False,
         "items": [
             {"author": "12", "body": START.isoformat(), "handle": None, "sender": None}
         ],
@@ -386,6 +392,7 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     first_result = first.poll(START, ignore_merge, ignore_pull_request)
     assert first_result == {
         "kind": "feedback",
+        "keep_since": False,
         "items": [
             {
                 "author": "12",
@@ -407,6 +414,7 @@ def test_since_is_the_loop_start_then_when_feedback_was_recorded(
     assert second.poll is not None
     assert second.poll(START, ignore_merge, ignore_pull_request) == {
         "kind": "feedback",
+        "keep_since": False,
         "items": [
             {
                 "author": "12",
@@ -434,8 +442,7 @@ def test_guidance_recorded_for_a_wait_arrives_as_feedback(tmp_path: Path) -> Non
                 [
                     Event("web", "w1", "ann", "use tabs"),
                     Event("linear.issue:1", "c1", "bob", "add a test"),
-                ],
-                None,
+                ]
             ),
             PASSED,
         ],
@@ -449,7 +456,8 @@ def test_guidance_recorded_for_a_wait_arrives_as_feedback(tmp_path: Path) -> Non
                 FeedbackItem(
                     "a person overseeing this work", "add a test", "linear.issue:1"
                 ),
-            ]
+            ],
+            keep_since=True,
         )
     ]
 

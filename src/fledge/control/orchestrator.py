@@ -259,7 +259,7 @@ class Orchestrator:
         # Set before polling so that a poll that raises waits its turn too.
         self._last_polled[entry.id] = now
         try:
-            result, finished_at = await self._poll(run, call, entry.started_at)
+            result = await self._poll(run, call, entry.started_at)
         except Exception as err:
             # Retried at the next poll, but a failure that never clears (a
             # token without access, say) must be visible on the run's
@@ -274,9 +274,7 @@ class Orchestrator:
             raise
         if result is None:
             return
-        if await self._store.finish_call(
-            entry.id, "succeeded", result, finished_at=finished_at
-        ):
+        if await self._store.finish_call(entry.id, "succeeded", result):
             await self._store.append_event(
                 run.id, "state", f"{call.name} finished", entry.id
             )
@@ -284,18 +282,17 @@ class Orchestrator:
 
     async def _poll(
         self, run: RunRow, call: engine.PendingCall, started_at: datetime
-    ) -> tuple[JsonValue, datetime | None]:
-        """The wait's result, and when to record it as finished if not now."""
+    ) -> JsonValue:
+        # InboxItem from a person answers a wait of the run, without running
+        # it: a wait that acts when polled (merging, say) must not act before
+        # the agent has seen guidance that is already waiting. With several
+        # waits in flight, guidance that more than one may claim goes to
+        # whichever is polled first.
+        guidance = await self._store.claim_inbox(run.id, call.handles)
+        if guidance:
+            return checks.inbox_verdict([g.event for g in guidance])
         if call.poll is None:
             raise RuntimeError(f"wait {call.name} in run {run.id} has no poll")
-        # InboxItem from a person answers a wait of the run. With several waits
-        # in flight, guidance that more than one may claim goes to whichever
-        # is polled first. A wait that acts when polled (merging, say) must not
-        # act before the agent has seen guidance that is already waiting, so
-        # then only its sources are heard. The guidance is claimed after the
-        # poll, so that a poll that raises, or a shutdown during it, leaves it
-        # in the inbox.
-        guided = await self._store.has_guidance(run.id, call.handles)
         merges: list[datetime] = []
         pull_requests: list[tuple[str, PullRequestState, str]] = []
         result = await asyncio.to_thread(
@@ -303,7 +300,6 @@ class Orchestrator:
             started_at,
             merges.append,
             lambda *pull_request: pull_requests.append(pull_request),
-            act=not guided,
         )
         # Stored before the wait is finished: once it is, replay returns its
         # recorded verdict and never polls it again.
@@ -311,16 +307,7 @@ class Orchestrator:
             await self._store.record_merge(run.id, at)
         for url, state, head in pull_requests:
             await self._store.record_pull_request(run.id, url, state, head)
-        # The session moves on from this answer, so it also carries what the
-        # poll heard: that would be older than where the session moves to.
-        claimed = await self._store.claim_inbox(run.id, call.handles)
-        if claimed:
-            result = checks.inbox_verdict([g.event for g in claimed], result)
-        # A wait that was not run did not report what it would have since the
-        # round began, and the next round looks from when this one finishes.
-        # It is recorded as finished when the wait began so that the next
-        # poll of the wait reports it.
-        return result, started_at if guided and result is not None else None
+        return result
 
     async def _check_running_step(self, step_run: CallRow) -> None:
         state = await self._runner.step_state(step_run.id)

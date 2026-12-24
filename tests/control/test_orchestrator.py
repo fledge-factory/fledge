@@ -1,5 +1,3 @@
-import asyncio
-import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -19,7 +17,6 @@ from fledge.checks import (
     Stopped,
     Verdict,
     WaitContext,
-    evaluate_with,
     render_feedback,
     until,
     wait,
@@ -243,23 +240,6 @@ def until_reviewed(run: core.Run) -> None:
         fix(render_feedback(feedback))
 
 
-SOURCE_ENTERED = threading.Event()
-SOURCE_RELEASE = threading.Event()
-
-
-def _slow_source(since: datetime) -> list[FeedbackItem]:
-    del since
-    SOURCE_ENTERED.set()
-    SOURCE_RELEASE.wait(5)
-    return []
-
-
-@workflow(trigger=_NoTrigger())
-def waits_with_slow_source(run: core.Run) -> None:
-    with engine.answered_by(["web"]):
-        evaluate_with(ci(), engine.clock(), [_slow_source])
-
-
 @workflow(trigger=_NoTrigger())
 def session_and_step(run: core.Run) -> None:
     parallel(lambda: _session_until_green(run), lambda: make_branch("a"))
@@ -277,7 +257,6 @@ WORKFLOWS = {
         until_green,
         until_eager_green,
         until_reviewed,
-        waits_with_slow_source,
         session_until_green,
         session_on_ticket_and_pull,
         sandboxed,
@@ -764,6 +743,7 @@ async def test_guidance_during_a_wait_becomes_feedback(
     assert waited.status == "succeeded"
     assert waited.result == {
         "kind": "feedback",
+        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
@@ -803,6 +783,7 @@ async def test_a_sessions_wait_is_answered_by_guidance_on_its_handles(
     waited = await latest_call(store, run)
     assert waited.result == {
         "kind": "feedback",
+        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
@@ -834,6 +815,7 @@ async def test_guidance_is_delivered_before_a_wait_can_act(
     VERDICTS.clear()
     assert waited.result == {
         "kind": "feedback",
+        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
@@ -851,6 +833,11 @@ async def test_what_a_wait_reports_is_not_lost_to_guidance_answering_it_first(
     orch = orchestrator(store, runner)
     run = await make_run(store, until_reviewed)
     await orch.tick()
+    REVIEWS.append((datetime.now(UTC), "first review"))
+    await orch.tick()
+    await orch.tick()
+    await report(store, runner, await latest_call(store, run))
+    # Both arrive while the fix runs, so before the next wait begins.
     REVIEWS.append((datetime.now(UTC), "please rename foo"))
     await store.add_to_inbox(run.id, Event("web", "w1", "ann", "use tabs"))
     await orch.tick()
@@ -861,31 +848,11 @@ async def test_what_a_wait_reports_is_not_lost_to_guidance_answering_it_first(
 
     REVIEWS.clear()
     results = [str(call.result) for call in await journal(store, run)]
-    assert any("use tabs" in result for result in results)
-    assert any("please rename foo" in result for result in results)
+    assert sum("use tabs" in result for result in results) == 1
+    assert sum("please rename foo" in result for result in results) == 1
 
 
-async def test_guidance_not_yet_recorded_on_a_wait_survives_a_shutdown(
-    store: Store, runner: FakeRunner
-) -> None:
-    run = await make_run(store, waits_with_slow_source)
-    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "stop, wrong way"))
-    SOURCE_ENTERED.clear()
-    SOURCE_RELEASE.clear()
-    tick = asyncio.create_task(orchestrator(store, runner).tick())
-    assert await asyncio.to_thread(SOURCE_ENTERED.wait, 5)
-    tick.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await tick
-    SOURCE_RELEASE.set()
-
-    await orchestrator(store, runner).tick()
-
-    waited = await latest_call(store, run)
-    assert "stop, wrong way" in str(waited.result)
-
-
-async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(
+async def test_a_pull_request_comment_with_guidance_is_delivered_once(
     store: Store, runner: FakeRunner
 ) -> None:
     orch = orchestrator(store, runner)
@@ -895,21 +862,36 @@ async def test_guidance_and_a_pull_request_comment_in_one_poll_arrive_together(
     PULL_COMMENTS.append(FeedbackItem("bob", "rename it", PULL))
 
     await orch.tick()
+    await orch.tick()
+    await report(
+        store,
+        runner,
+        await latest_call(store, run),
+        {"message": "done", "structured": None, "evidence": {}},
+    )
+    await orch.tick()
+    await orch.tick()
+
+    PULL_COMMENTS.clear()
+    results = [str(call.result) for call in await journal(store, run)]
+    assert sum("use tabs" in result for result in results) == 1
+    assert sum("rename it" in result for result in results) == 1
+
+
+async def test_a_wait_answered_by_guidance_records_when_it_was_answered(
+    store: Store, runner: FakeRunner
+) -> None:
+    orch = orchestrator(store, runner)
+    run = await make_run(store, until_green)
+    await orch.tick()
+    await store.add_to_inbox(run.id, Event("web", "w1", "ann", "add tests"))
+    answered = datetime.now(UTC)
+
+    await orch.tick()
 
     waited = await latest_call(store, run)
-    PULL_COMMENTS.clear()
-    assert waited.result == {
-        "kind": "feedback",
-        "items": [
-            {
-                "author": "a person overseeing this work",
-                "body": "use tabs",
-                "handle": TICKET,
-                "sender": None,
-            },
-            {"author": "bob", "body": "rename it", "handle": PULL, "sender": None},
-        ],
-    }
+    assert waited.finished_at is not None
+    assert waited.finished_at >= answered
 
 
 async def test_wait_that_stops_the_run_cancels_it(
@@ -1189,6 +1171,7 @@ async def test_a_wait_and_a_step_are_in_flight_together_and_guidance_answers_the
     after = await calls_by_name(store, run)
     assert after["ci"].result == {
         "kind": "feedback",
+        "keep_since": True,
         "items": [
             {
                 "author": "a person overseeing this work",
