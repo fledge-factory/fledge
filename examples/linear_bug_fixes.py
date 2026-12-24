@@ -37,6 +37,7 @@ from fledge.builtin.github import (
     api,
     checks_green,
     mark_ready,
+    merged,
     open_pull_request,
 )
 from fledge.builtin.github.pulls import merge_pull_request, review_verdict
@@ -80,7 +81,6 @@ class _PullRequestState(BaseModel):
 # What GitHub calls a pull request it would merge: every required review and
 # check is in place, whether or not an optional check fails ("unstable").
 _MERGEABLE = frozenset({"clean", "unstable", "has_hooks"})
-MERGE_ATTEMPTS = 3
 
 
 def _state(client: httpx.Client, pr: PullRequest) -> _PullRequestState:
@@ -147,14 +147,10 @@ def linear_bug_fixes(run: Run) -> None:
     mark_ready(pr)
 
     # If the pull request is closed without merging, the run is cancelled.
-    # A merge GitHub refuses after the wait passed, because a person pushed in
-    # between, goes back to waiting.
-    for attempt in range(MERGE_ATTEMPTS):
-        session.run(until=mergeable(pr), max_rounds=20)
-        try:
-            merge_unless_merged(pr)
-        except StepFailed:
-            if attempt == MERGE_ATTEMPTS - 1:
-                raise
-        else:
-            break
+    # GitHub may refuse the merge for a reason the wait cannot see, such as
+    # squash merging being turned off. The run then keeps answering the pull
+    # request until a person merges it, or closes it, which cancels the run.
+    try:
+        merge_unless_merged(pr)
+    except StepFailed:
+        session.run(until=merged(pr), max_rounds=20)

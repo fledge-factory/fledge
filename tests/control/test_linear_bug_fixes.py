@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 import test_orchestrator as t
+from pydantic import JsonValue
 from test_github_pulls import FakeContext, repo_json
 from test_orchestrator import runner, store  # noqa: F401 - pytest fixtures
 
@@ -120,6 +121,9 @@ FAILED_OPTIONAL_CHECK = {
 }
 
 
+PASSED_CHECK = FAILED_OPTIONAL_CHECK | {"name": "test", "conclusion": "success"}
+
+
 @pytest.mark.parametrize(
     ("mergeable_state", "status"),
     [("clean", "succeeded"), ("unstable", "succeeded"), ("blocked", "running")],
@@ -182,3 +186,81 @@ def test_the_merge_step_merges_the_head_a_person_pushed(
 
     assert sent == [{"merge_method": "squash", "sha": "b" * 40}]
     assert ctx.pull_requests == [(PULL_URL, "merged")]
+
+
+REPO_JSON: dict[str, JsonValue] = {
+    "url": f"https://github.com/{example.REPO}",
+    "path": "/w/repo",
+    "branch": "f/abc",
+    "base": "main",
+}
+PR_JSON: dict[str, JsonValue] = {"repo": REPO_JSON, "number": 1, "url": PULL_URL}
+AGENT_TURN: dict[str, JsonValue] = {
+    "message": "done",
+    "structured": None,
+    "evidence": {},
+}
+
+
+STEP_RESULTS: dict[str, JsonValue] = {
+    "clone_repo": REPO_JSON,
+    "verify_opened": PR_JSON,
+    "mark_ready": None,
+}
+
+
+async def answer_running_step(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    run: t.RunRow,
+) -> None:
+    """Report the run's running step as the container would; a merge is refused."""
+    calls = await t.journal(store, run)
+    if not calls or calls[-1].kind != "step" or calls[-1].status != "running":
+        return
+    call = calls[-1]
+    if call.name == "merge_unless_merged":
+        await store.finish_call(call.id, "failed", error="refused")
+    else:
+        await t.report(store, runner, call, STEP_RESULTS.get(call.name, AGENT_TURN))
+
+
+async def test_a_merge_github_refuses_leaves_the_run_waiting_for_a_person(
+    store: t.Store,  # noqa: F811
+    runner: t.FakeRunner,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    merged_at: list[str] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pulls/1/merge"):
+            return httpx.Response(405, json={"message": "Squash merges are off."})
+        if path.endswith("/pulls/1"):
+            state = pull_request_json("clean")
+            if merged_at:
+                state |= {"state": "closed", "merged_at": merged_at[0]}
+            return httpx.Response(200, json=state)
+        if path.endswith("check-runs"):
+            return httpx.Response(200, json={"check_runs": [PASSED_CHECK]})
+        if path.endswith("status"):
+            return httpx.Response(200, json={"statuses": []})
+        return httpx.Response(200, json=[])
+
+    real = api.client
+    monkeypatch.setattr(
+        api, "client", lambda token: real(token, httpx.MockTransport(github))
+    )
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    t.WORKFLOWS[example.linear_bug_fixes.name] = example.linear_bug_fixes
+    orch = t.orchestrator(store, runner, poll_interval_seconds=0)
+    run = await t.make_run(store, example.linear_bug_fixes)
+    for tick in range(30):
+        if tick == 25:
+            merged_at.append("2026-12-24T00:00:00Z")
+        await orch.tick()
+        await answer_running_step(store, runner, run)
+
+    names = [(call.name, call.status) for call in await t.journal(store, run)]
+    assert (await t.get_run(store, run)).status == "succeeded"
+    assert [n for n, _ in names].count("merge_unless_merged") == 1
