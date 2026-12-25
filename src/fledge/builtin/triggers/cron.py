@@ -102,12 +102,21 @@ class CronTrigger:
         self._due: datetime | None = None
 
     def continue_from(self, previous: "CronTrigger") -> None:
-        """Resume checking where `previous` stopped, so a reload loses no time."""
+        """Resume where `previous` stopped, so a reload loses no time.
+
+        A due time is kept even if the schedule changed: it came due under the
+        schedule that was in force, and its run may not have been created yet.
+        """
         self._checked = previous.checked
+        self._due = previous.due
 
     @property
     def checked(self) -> datetime:
         return self._checked
+
+    @property
+    def due(self) -> datetime | None:
+        return self._due
 
     def check(self) -> None:
         """Nothing outside fledge is involved, so there is nothing to check."""
