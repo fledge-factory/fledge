@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
+from typing import Self
 
 import psycopg
 import pytest
@@ -27,8 +28,8 @@ class Clock(datetime):
     current = datetime(2026, 12, 21, 5, 59, 0, tzinfo=UTC)
 
     @classmethod
-    def now(cls, tz: tzinfo | None = None) -> datetime:
-        return cls.current
+    def now(cls, tz: tzinfo | None = None) -> Self:
+        return cls.fromtimestamp(cls.current.timestamp(), tz)
 
 
 @pytest.mark.anyio
