@@ -33,7 +33,7 @@ WaitPoll = Callable[
     [
         datetime,
         Callable[[datetime], None],
-        Callable[[str, PullRequestState], None],
+        Callable[[str, PullRequestState, str], None],
     ],
     JsonValue,
 ]

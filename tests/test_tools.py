@@ -11,6 +11,7 @@ import pytest
 from pydantic import JsonValue, ValidationError
 
 from fledge import toolcall
+from fledge.evidence import Evidence, Note
 from fledge.tools import Tool, ToolResult, bind, run
 from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
 
@@ -85,7 +86,9 @@ class StubControlPlane:
 
     url: str
     answers: list[tuple[int, dict[str, JsonValue]]] = field(default_factory=list)
-    requests: list[tuple[str, str | None, JsonValue]] = field(default_factory=list)
+    requests: list[tuple[str, str | None, JsonValue | bytes]] = field(
+        default_factory=list
+    )
 
 
 @pytest.fixture
@@ -93,7 +96,9 @@ def control_plane() -> Iterator[StubControlPlane]:
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
             length = int(self.headers["Content-Length"])
-            body = json.loads(self.rfile.read(length))
+            sent = self.rfile.read(length)
+            is_json = self.headers["Content-Type"] == "application/json"
+            body = json.loads(sent) if is_json else sent
             stub.requests.append((self.path, self.headers["Authorization"], body))
             status, answer = stub.answers.pop(0)
             content = json.dumps(answer).encode()
@@ -193,6 +198,35 @@ def test_a_failed_or_refused_call_is_an_error_to_the_agent(
         (2, "this turn has no tool named 'merge'; it has ['post']"),
     ]
     assert len(control_plane.requests) == 2
+
+
+def test_the_command_sends_an_image_and_records_the_id_of_its_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, control_plane: StubControlPlane
+) -> None:
+    monkeypatch.setenv(API_URL_ENV, control_plane.url)
+    monkeypatch.setenv(STEP_RUN_ID_ENV, str(STEP_RUN_ID))
+    monkeypatch.setenv(STEP_TOKEN_ENV, CREDENTIAL)
+    toolcall.offer(tmp_path, [Evidence("Demo", Note).tool()])
+    screenshot = tmp_path / "after.png"
+    screenshot.write_bytes(b"pixels")
+    copy = str(uuid4())
+    control_plane.answers += [(200, {"id": copy}), (200, {"text": "recorded"})]
+
+    done, missing = (
+        call(tmp_path, "record_demo", json.dumps({"body": "hi", "images": [str(path)]}))
+        for path in (screenshot, tmp_path / "absent.png")
+    )
+
+    assert (done.returncode, done.stdout) == (0, "recorded\n")
+    [(upload_path, _, image), (_, _, recorded)] = control_plane.requests
+    assert upload_path == f"/internal/step-runs/{STEP_RUN_ID}/images"
+    assert image == b"pixels"
+    assert recorded == {
+        "name": "record_demo",
+        "arguments": {"body": "hi", "images": [copy]},
+    }
+    assert missing.returncode == 1
+    assert "absent.png" in missing.stdout
 
 
 def test_a_withdrawn_offer_leaves_no_credential_behind(

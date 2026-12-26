@@ -20,6 +20,8 @@ by default. Each issue gets one run per workflow.
 
 The run page shows:
 
+- The [evidence](workflows.md#evidence) recorded so far, with the call and
+  commit each piece is from, and its earlier versions.
 - Every agent in the run, with the status of its latest call. An agent that
   reviews shows whether it approved or asked for changes.
 - The chosen agent's calls as a conversation: the prompt it was given, what it

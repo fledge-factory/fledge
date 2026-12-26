@@ -116,6 +116,7 @@ class DockerRunner:
         step_network = network_name(step_run_id)
         container = self._client.containers.run(
             service.image,
+            None if service.command is None else list(service.command),
             name=service_container_name(step_run_id, service.name),
             environment=dict(service.env),
             network=step_network,

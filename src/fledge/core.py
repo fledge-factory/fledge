@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from fledge.handles import Event
 from fledge.harnesses import Usage
 
@@ -35,6 +37,8 @@ class Service:
 
     name: str
     image: str
+    command: Sequence[str] | None = None
+    """Runs instead of the image's own command."""
     env: Mapping[str, str] = field(default_factory=dict)
     ready_port: int | None = None
 
@@ -77,6 +81,16 @@ class StepContext(Protocol):
     def work(self) -> WorkItem: ...
 
     @property
+    def workflow(self) -> str:
+        """The name of the run's workflow."""
+        ...
+
+    @property
+    def run_url(self) -> str | None:
+        """The run's page, if the control plane knows its public address."""
+        ...
+
+    @property
     def workspace(self) -> Path:
         """Directory shared by all steps of the run."""
         ...
@@ -95,10 +109,32 @@ class StepContext(Protocol):
         """Add what one agent turn consumed to the run, against this step."""
         ...
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        """Record evidence from the step itself, about `commit` if there is one."""
+        ...
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        """The last version of each piece of evidence recorded during this step
+        since this was last called, by name. Marks them as being about `commit`."""
+        ...
+
     def record_merge(self, at: datetime) -> None:
         """Record when the run's pull request merged."""
         ...
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        """Record a pull request the run opened, or its new state."""
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        """Record a pull request the run opened, or its new state, and its
+        latest commit if that is known."""
+        ...
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        """Record that evidence called `name` is posted to a pull request."""
         ...

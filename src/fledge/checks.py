@@ -102,15 +102,18 @@ def render_feedback(feedback: Feedback) -> str:
     return "Address these findings, then summarise what you did.\n\n" + findings
 
 
-def inbox_verdict(events: Sequence[Event]) -> JsonValue:
-    """What a wait records when a person sent guidance while the run was in it."""
-    feedback = Feedback(
-        [
-            FeedbackItem("a person overseeing this work", event.body, event.handle)
-            for event in events
-        ]
-    )
-    dumped: JsonValue = _SETTLED.dump_python(feedback, mode="json")
+def inbox_verdict(events: Sequence[Event], polled: JsonValue) -> JsonValue:
+    """What a wait records when a person sent guidance while the run was in it:
+    the guidance, then the feedback the poll of the same wait found, if any."""
+    items = [
+        FeedbackItem("a person overseeing this work", event.body, event.handle)
+        for event in events
+    ]
+    if polled is not None:
+        settled = _SETTLED.validate_python(polled)
+        if isinstance(settled, Feedback):
+            items += settled.items
+    dumped: JsonValue = _SETTLED.dump_python(Feedback(items), mode="json")
     return dumped
 
 
@@ -178,8 +181,9 @@ class WaitContext:
     body took to act on the feedback."""
     record_merge: Callable[[datetime], None]
     """Call with when the run's pull request merged, to record it on the run."""
-    record_pull_request: Callable[[str, PullRequestState], None]
-    """Call with a pull request's URL and state, to record it on the run."""
+    record_pull_request: Callable[[str, PullRequestState, str], None]
+    """Call with a pull request's URL, state and latest commit, to record it on
+    the run."""
 
 
 @dataclass(frozen=True)
@@ -196,7 +200,7 @@ class _WaitCheck:
         def poll(
             started_at: datetime,
             record_merge: Callable[[datetime], None],
-            record_pull_request: Callable[[str, PullRequestState], None],
+            record_pull_request: Callable[[str, PullRequestState, str], None],
         ) -> JsonValue:
             ctx = WaitContext(run, since, started_at, record_merge, record_pull_request)
             verdict = self.fn(ctx, *self.args, **self.kwargs)
@@ -248,7 +252,7 @@ def evaluate_with(check: Check, since: datetime, sources: Sequence[Source]) -> S
     def poll(
         started_at: datetime,
         record_merge: Callable[[datetime], None],
-        record_pull_request: Callable[[str, PullRequestState], None],
+        record_pull_request: Callable[[str, PullRequestState, str], None],
     ) -> JsonValue:
         del started_at, record_merge, record_pull_request
         heard = _heard(sources, since)

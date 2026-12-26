@@ -64,12 +64,14 @@ from fledge.control.web import run_metrics
 from fledge.control.web.schemas import (
     CallOut,
     EventOut,
+    EvidenceOut,
     InboxItemOut,
     PullRequestOut,
     RunDetail,
     RunOut,
 )
 from fledge.control.web.workflow_metrics import WINDOW_LABEL, WorkflowMetrics, tiles
+from fledge.evidence import Fields, Items, Outline, Pictures, Tag, Text, outline
 
 HTMX_URL = "https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"
 HTMX_INTEGRITY = (
@@ -876,6 +878,96 @@ def _inbox_list(guidance: Sequence[InboxItemOut], *, oob: bool) -> Element:
     ]
 
 
+def _outline(node: Outline, run_id: UUID) -> Node:
+    match node:
+        case Tag(text):
+            return span(".tag")[text]
+        case Text(text):
+            return span(".text")[text]
+        case Pictures(ids):
+            return [_picture(run_id, image_id) for image_id in ids] or "none"
+        case Items(items):
+            listed = (li[_outline(item, run_id)] for item in items)
+            return ul[listed] if items else "none"
+        case Fields():
+            return _object(node, run_id)
+
+
+def _picture(run_id: UUID, image_id: str) -> Element:
+    source = f"/runs/{run_id}/images/{image_id}"
+    return a(".picture", href=source)[img(src=source, alt="Recorded image")]
+
+
+def _object(node: Fields, run_id: UUID) -> Node:
+    captioned = node.captioned()
+    if captioned is not None:
+        text, pictures = captioned
+        shown = [_outline(one, run_id) for one in pictures if one.ids]
+        return [_outline(text, run_id), div[shown] if shown else None]
+    tagged = node.tagged_text()
+    if tagged is not None:
+        tag, text = tagged
+        return [_outline(tag, run_id), " ", _outline(text, run_id)]
+    return _fields(node.fields, run_id)
+
+
+def _fields(fields: Sequence[tuple[str, Outline]], run_id: UUID) -> Element:
+    return dl(".evidence-fields")[
+        ([dt[name], dd[_outline(value, run_id)]] for name, value in fields)
+    ]
+
+
+def _evidence_value(version: EvidenceOut, run_id: UUID) -> Node:
+    laid_out = outline(version.value, version.value_schema)
+    if isinstance(laid_out, Fields) and laid_out.captioned() is None:
+        return _fields(laid_out.fields, run_id)
+    return div(".evidence-text")[_outline(laid_out, run_id)]
+
+
+def _evidence_source(version: EvidenceOut, calls: Mapping[UUID, CallOut]) -> Element:
+    call = calls[version.call_id]
+    return span(".mono.muted")[
+        f"call {_call_ref(call)}, {call.name}",
+        f" · {version.commit[:7]}" if version.commit is not None else None,
+        " · ",
+        _time(version.recorded_at),
+    ]
+
+
+def _evidence_panel(detail: RunDetail, *, oob: bool) -> Element:
+    """The newest version of each name, with the versions before it folded away."""
+    run_id = detail.run.id
+    by_id = {call.id: call for call in detail.calls}
+    by_name: dict[str, list[EvidenceOut]] = {}
+    for version in detail.evidence:
+        by_name.setdefault(version.name, []).insert(0, version)
+    return div("#evidence", hx_swap_oob="true" if oob else False)[
+        h2["Evidence"] if by_name else None,
+        (
+            section(".card.flush.evidence")[
+                div(".evidence-head")[
+                    span(".evidence-name")[
+                        name,
+                        span(".tag.outdated")["outdated"] if newest.outdated else None,
+                    ],
+                    _evidence_source(newest, by_id),
+                ],
+                _evidence_value(newest, run_id),
+                (
+                    # A version never changes, so the page keeps the element it
+                    # has, and with it whether a reader opened it.
+                    details(f"#evidence-{version.id}", hx_preserve=True)[
+                        summary["Earlier: ", _evidence_source(version, by_id)],
+                        _evidence_value(version, run_id),
+                    ]
+                    for version in earlier
+                ),
+            ]
+            for name, (newest, *earlier) in by_name.items()
+        ),
+    ]
+
+
 def _event_lines(events: Sequence[EventOut]) -> list[Element]:
     """Run events other than agent output, which belongs in the agent threads."""
     return [
@@ -922,6 +1014,7 @@ def run_page(
             _run_status(run, view),
             p("#cancel-message.error"),
             run_metrics.breakdown(detail.calls, metrics),
+            _evidence_panel(detail, oob=False),
             div(".run-grid")[
                 nav(".agents-pane.card.flush", aria_label="Agents")[
                     h2["Agents"], _agent_list(turns, view, oob=False)
@@ -994,6 +1087,7 @@ def run_live(  # noqa: PLR0913 - one argument per thing the poll carries
             detail.calls, view, run_metrics.call_costs(metrics.usage), oob=True
         ),
         _inbox_list(detail.inbox, oob=True),
+        _evidence_panel(detail, oob=True),
         div(hx_swap_oob="beforeend:#events")[_event_lines(events)],
         updates,
     ]

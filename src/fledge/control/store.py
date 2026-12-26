@@ -11,7 +11,7 @@ from uuid import UUID
 
 from psycopg import sql
 from psycopg.rows import class_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from psycopg_pool import AsyncConnectionPool
 from pydantic import JsonValue, TypeAdapter
 
@@ -20,6 +20,7 @@ from fledge.control.web.workflow_metrics import WorkflowMetrics
 from fledge.core import PullRequestState, WorkItem
 from fledge.engine import CallKind
 from fledge.harnesses import Usage
+from fledge.tools import RecordedEvidence
 from fledge.triggers import Source
 
 if TYPE_CHECKING:
@@ -127,6 +128,29 @@ class UsageRow:
 
 
 @dataclass(frozen=True)
+class EvidenceRow:
+    """One version of some evidence."""
+
+    id: int
+    run_id: UUID
+    call_id: UUID
+    name: str
+    value: JsonValue
+    schema: dict[str, JsonValue]
+    """JSON Schema of the type the value was collected as."""
+    commit: str | None
+    """What was checked out when the agent that recorded it yielded.
+    None until then, and for evidence that is about no repository."""
+    recorded_at: datetime
+
+
+@dataclass(frozen=True)
+class ImageRow:
+    media_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
 class InboxItem:
     id: UUID
     run_id: UUID
@@ -194,6 +218,7 @@ _CALL = _columns(CallRow)
 _EVENT = _columns(Event)
 _INBOX = _columns(InboxItem)
 _USAGE = _columns(UsageRow)
+_EVIDENCE = _columns(EvidenceRow)
 _PULL_REQUEST = _columns(PullRequestRow)
 _FILES = TypeAdapter(dict[str, str])
 
@@ -703,6 +728,105 @@ class Store:
             )
             return await cur.fetchall()
 
+    async def record_evidence(
+        self,
+        run_id: UUID,
+        call_id: UUID,
+        evidence: RecordedEvidence,
+        commit: str | None = None,
+    ) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO evidence (run_id, call_id, name, value, schema, commit) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (
+                    run_id,
+                    call_id,
+                    evidence.name,
+                    Json(evidence.value),
+                    Json(evidence.schema),
+                    commit,
+                ),
+            )
+
+    async def settle_evidence(self, call_id: UUID, commit: str) -> dict[str, JsonValue]:
+        """Mark what the call has recorded since the last time as being about
+        `commit`, and return the last value of each name."""
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(EvidenceRow)) as cur,
+        ):
+            await cur.execute(
+                sql.SQL(
+                    "UPDATE evidence SET commit = %s "
+                    "WHERE call_id = %s AND commit IS NULL RETURNING {}"
+                ).format(_EVIDENCE),
+                (commit, call_id),
+            )
+            rows = sorted(await cur.fetchall(), key=lambda row: row.id)
+        return {row.name: row.value for row in rows}
+
+    async def list_evidence(self, run_id: UUID) -> list[EvidenceRow]:
+        """Every version, oldest first."""
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(EvidenceRow)) as cur,
+        ):
+            await cur.execute(
+                sql.SQL("SELECT {} FROM evidence WHERE run_id = %s ORDER BY id").format(
+                    _EVIDENCE
+                ),
+                (run_id,),
+            )
+            return await cur.fetchall()
+
+    async def add_image(self, run_id: UUID, media_type: str, data: bytes) -> UUID:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "INSERT INTO evidence_images (run_id, media_type, data) "
+                "VALUES (%s, %s, %s) RETURNING id",
+                (run_id, media_type, data),
+            )
+            image_id: UUID = _one(await cur.fetchone())[0]
+            return image_id
+
+    async def get_image(self, run_id: UUID, image_id: UUID) -> ImageRow | None:
+        async with (
+            self._pool.connection() as conn,
+            conn.cursor(row_factory=class_row(ImageRow)) as cur,
+        ):
+            await cur.execute(
+                "SELECT media_type, data FROM evidence_images "
+                "WHERE run_id = %s AND id = %s",
+                (run_id, image_id),
+            )
+            return await cur.fetchone()
+
+    async def record_evidence_post(
+        self, run_id: UUID, name: str, pull_request_url: str
+    ) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO evidence_posts (run_id, name, pull_request_url) "
+                "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                (run_id, name, pull_request_url),
+            )
+
+    async def list_posted_heads(self, run_id: UUID) -> dict[str, set[str]]:
+        """The latest commits of the pull requests each name is posted to."""
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT name, head FROM evidence_posts JOIN pull_requests "
+                "ON pull_requests.run_id = evidence_posts.run_id "
+                "AND url = pull_request_url "
+                "WHERE evidence_posts.run_id = %s AND head IS NOT NULL",
+                (run_id,),
+            )
+            heads: dict[str, set[str]] = {}
+            for name, head in await cur.fetchall():
+                heads.setdefault(name, set()).add(head)
+            return heads
+
     async def record_merge(self, run_id: UUID, at: datetime) -> None:
         """Set when the run's pull request merged. The latest report wins."""
         async with self._pool.connection() as conn:
@@ -711,14 +835,21 @@ class Store:
             )
 
     async def record_pull_request(
-        self, run_id: UUID, url: str, state: PullRequestState
+        self,
+        run_id: UUID,
+        url: str,
+        state: PullRequestState,
+        head: str | None = None,
     ) -> None:
-        """Add the pull request to the run, or update its state. Latest report wins."""
+        """Add the pull request to the run, or update it. Latest report wins,
+        and one without a `head` leaves the one that is known."""
         async with self._pool.connection() as conn:
             await conn.execute(
-                "INSERT INTO pull_requests (run_id, url, state) VALUES (%s, %s, %s) "
-                "ON CONFLICT (run_id, url) DO UPDATE SET state = excluded.state",
-                (run_id, url, state),
+                "INSERT INTO pull_requests (run_id, url, state, head) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (run_id, url) DO UPDATE "
+                "SET state = excluded.state, "
+                "head = coalesce(excluded.head, pull_requests.head)",
+                (run_id, url, state, head),
             )
 
     async def list_pull_requests(self, run_id: UUID) -> list[PullRequestRow]:

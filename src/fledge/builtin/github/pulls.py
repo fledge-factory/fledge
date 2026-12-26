@@ -31,6 +31,7 @@ from fledge.checks import (
 )
 from fledge.core import PullRequestState, Repo, StepContext, WorkItem
 from fledge.engine import RunStopped, step
+from fledge.evidence import slug
 from fledge.git import clone, git
 from fledge.handles import work_item_key
 from fledge.sessions import Session
@@ -55,6 +56,9 @@ LOG_TAIL_LINES = 50
 
 _LOG_ERROR = "##[error]"
 """Marks an error in a GitHub Actions log. A failed step's output ends with one."""
+
+_LOG_TIMESTAMP = re.compile(r"\d{4}-\d\d-\d\dT")
+"""Starts every line GitHub Actions logs itself."""
 
 PULL_REQUEST_KIND = "github.pull_request"
 """The source kind of the pull requests trigger, and the prefix of a pull
@@ -119,6 +123,9 @@ class PullRequest:
 
     def after_turn(self, session: Session) -> None:
         """Nothing: reading and answering a pull request does not push to it."""
+
+    def post_evidence(self, name: str, body: str, commit: str | None) -> None:
+        post_evidence(self, name, body, commit)
 
     def tools(self, session: Session) -> Sequence[Tool]:
         return [
@@ -415,7 +422,8 @@ def verify_opened(ctx: StepContext, repo: Repo) -> PullRequest:
     check_pushed(repo, token)
     with api.client(token) as client:
         pull = find_pull_request(client, repo)
-        ctx.record_pull_request(pull.url, _pull_request(client, pull).summary)
+        state = _pull_request(client, pull)
+        ctx.record_pull_request(pull.url, state.summary, state.head.sha)
     ctx.log(f"verified {repo.branch} is pushed and {pull.url} is open")
     return pull
 
@@ -638,6 +646,42 @@ def comment(
     ctx.log(f"commented on {pr.url}")
 
 
+# GitHub refuses a comment of more than 65,536 characters.
+MAX_EVIDENCE_LENGTH = 60_000
+
+
+def evidence_comment(
+    pr: PullRequest, name: str, body: str, commit: str | None, run_url: str | None
+) -> str:
+    if len(body) > MAX_EVIDENCE_LENGTH:
+        body = f"{body[:MAX_EVIDENCE_LENGTH]}\n\n(cut short to fit in a comment)"
+    footer: list[str] = []
+    if commit is not None:
+        footer.append(f"Recorded at [`{commit[:7]}`]({pr.url}/commits/{commit})")
+    if run_url is not None:
+        footer.append(f"[View in Fledge]({run_url}#evidence)")
+    comment = f"### {name}\n\n{body}"
+    return f"{comment}\n\n<sub>{' · '.join(footer)}</sub>" if footer else comment
+
+
+@step
+def post_evidence(
+    ctx: StepContext, pr: PullRequest, name: str, body: str, commit: str | None
+) -> None:
+    """Show the latest version of some evidence in one comment on the pull
+    request, which later versions replace."""
+    comment = evidence_comment(pr, name, body, commit, ctx.run_url)
+    # A comment is shared by every run on the pull request, and two workflows
+    # may use the same name for different evidence.
+    key = f"evidence.{slug(ctx.workflow)}.{slug(name)}"
+    with api.client(api.token()) as client:
+        post_comment(client, pr, comment, key)
+        state = _pull_request(client, pr)
+    ctx.record_pull_request(pr.url, state.summary, state.head.sha)
+    ctx.record_evidence_post(name, pr.url)
+    ctx.log(f"posted {name!r} to {pr.url}")
+
+
 def comment_tool(pr: PullRequest, agent: str, body: str) -> ToolResult:
     """The pull request's `comment` tool. It runs in the control plane.
 
@@ -700,10 +744,18 @@ def _job_log_tail(client: httpx.Client, pr: PullRequest, job_id: int) -> str:
     # push its output out of the tail.
     errors = [n for n, line in enumerate(lines, start=1) if _LOG_ERROR in line]
     heading = "End of the job's log"
+    start = max(len(lines) - LOG_TAIL_LINES, 0)
     if errors:
-        lines = lines[: errors[-1]]
+        end = errors[-1]
+        # Only an error's first line is tagged; the rest carry no timestamp.
+        while end < len(lines) and not _LOG_TIMESTAMP.match(lines[end]):
+            end += 1
+        # A long error must not push its own first line out of the excerpt.
+        start = max(min(end, len(lines)) - LOG_TAIL_LINES, 0)
+        start = min(start, max(errors[-1] - LOG_TAIL_LINES, 0))
+        lines = lines[:end]
         heading = "The job's log up to its last error"
-    tail = "\n".join(lines[-LOG_TAIL_LINES:])
+    tail = "\n".join(lines[start:])
     return f"{heading}:\n{tail}"
 
 
@@ -940,11 +992,11 @@ def closed_verdict(
     pr: PullRequest,
     record_merge: Callable[[datetime], None],
     *,
-    record_pull_request: Callable[[str, PullRequestState], None],
+    record_pull_request: Callable[[str, PullRequestState, str], None],
 ) -> Verdict:
     """What `closed` reports. Calls `record_merge` with when it merged."""
     state = _pull_request(client, pr)
-    record_pull_request(pr.url, state.summary)
+    record_pull_request(pr.url, state.summary, state.head.sha)
     if state.merged_at is not None:
         record_merge(state.merged_at)
         return Passed()
@@ -956,11 +1008,11 @@ def review_verdict(
     pr: PullRequest,
     record_merge: Callable[[datetime], None],
     *,
-    record_pull_request: Callable[[str, PullRequestState], None],
+    record_pull_request: Callable[[str, PullRequestState, str], None],
 ) -> Verdict:
     """What `merged` reports. Calls `record_merge` with when it merged."""
     state = _pull_request(client, pr)
-    record_pull_request(pr.url, state.summary)
+    record_pull_request(pr.url, state.summary, state.head.sha)
     if state.merged_at is not None:
         record_merge(state.merged_at)
         return Passed()
@@ -980,11 +1032,11 @@ def push_verdict(  # noqa: PLR0913 - one argument per thing the poll reports
     checks: Checks,
     record_merge: Callable[[datetime], None],
     *,
-    record_pull_request: Callable[[str, PullRequestState], None],
+    record_pull_request: Callable[[str, PullRequestState, str], None],
 ) -> Verdict:
     """What `pushed` reports. Calls `record_merge` with when it merged."""
     state = _pull_request(client, pr)
-    record_pull_request(pr.url, state.summary)
+    record_pull_request(pr.url, state.summary, state.head.sha)
     if state.merged_at is not None:
         record_merge(state.merged_at)
         return Passed()

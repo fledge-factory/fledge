@@ -17,6 +17,7 @@ Fledge is configured with environment variables. With the bundled
 | `FLEDGE_STEP_TIMEOUT_MINUTES` | `60` | How long one step or agent prompt may run. |
 | `FLEDGE_STEP_MEMORY_LIMIT` | None | Memory cap for each step container, such as `2g`. A step that goes over the cap is killed by Docker and the step fails. |
 | `FLEDGE_STEP_SECRETS` | `GITHUB_TOKEN,ANTHROPIC_API_KEY,CLAUDE_CODE_OAUTH_TOKEN` | Variables passed to step containers, comma-separated. |
+| `FLEDGE_PUBLIC_URL` | None | Where you open Fledge in a browser, such as `https://fledge.example.com`. Evidence posted to a pull request then links to its run. |
 | `FLEDGE_WORKFLOWS_DIR` | `workflows` | Directory of workflow files. |
 | `FLEDGE_IMAGE` | `fledge:dev` | Image for step containers. |
 | `FLEDGE_API_URL` | `http://fledge:8000` | Where step containers reach `fledge serve`. |
@@ -51,6 +52,6 @@ schema is served at `/docs`.
 | Method and path | Purpose |
 | --- | --- |
 | `GET /api/runs` | List runs, newest first. |
-| `GET /api/runs/{id}` | One run with its calls and inbox. |
+| `GET /api/runs/{id}` | One run with its calls, evidence and inbox. |
 | `GET /api/runs/{id}/events?after={event_id}` | Events after a cursor. |
 | `POST /api/runs/{id}/cancel` | Cancel a run. |

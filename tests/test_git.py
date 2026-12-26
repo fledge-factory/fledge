@@ -1,11 +1,12 @@
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import JsonValue
 
 from fledge.core import PullRequestState, WorkItem
 from fledge.git import GitError, clone_repo
@@ -73,6 +74,8 @@ class FakeContext:
         )
     )
     run_id: UUID = field(default_factory=uuid4)
+    workflow: str = "tickets"
+    run_url: str | None = None
     logs: list[str] = field(default_factory=list)
     agent_events: list[str] = field(default_factory=list)
 
@@ -88,11 +91,28 @@ class FakeContext:
     def record_usage(self, agent: str, usage: Usage) -> None:
         del agent, usage
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        raise NotImplementedError
+
+    def recorded_evidence(self, commit: str) -> Mapping[str, JsonValue]:
+        raise NotImplementedError
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        raise NotImplementedError
+
     def record_merge(self, at: datetime) -> None:
         del at
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        del url, state
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        del url, state, head
 
 
 @pytest.mark.parametrize(

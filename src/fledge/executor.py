@@ -26,6 +26,11 @@ from fledge.wire import (
     WORKSPACE_PATH,
     EventIn,
     EventsIn,
+    EvidenceIn,
+    EvidenceOut,
+    EvidencePostIn,
+    EvidenceValueIn,
+    ImageOut,
     InboxClaim,
     InboxClaimIn,
     MergedIn,
@@ -103,9 +108,38 @@ class ControlPlane:
     def record_merge(self, at: datetime) -> None:
         self._request("POST", "/merged", MergedIn(at=at).model_dump(mode="json"))
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        body = PullRequestIn(url=url, state=state)
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        body = PullRequestIn(url=url, state=state, head=head)
         self._request("POST", "/pull-requests", body.model_dump(mode="json"))
+
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        body = EvidenceValueIn(
+            name=name, value=value, value_schema=schema, commit=commit
+        )
+        self._request("POST", "/evidence/values", body.model_dump())
+
+    def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
+        body = EvidenceIn(commit=commit)
+        response = self._request("POST", "/evidence", body.model_dump())
+        return EvidenceOut.model_validate(response.json()).values
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        body = EvidencePostIn(name=name, pull_request_url=pull_request_url)
+        self._request("POST", "/evidence/posts", body.model_dump())
+
+    def upload_image(self, path: Path) -> UUID:
+        """Copy an image to the control plane, and return the copy's id."""
+        response = self._client.post(f"{self._base}/images", content=path.read_bytes())
+        response.raise_for_status()
+        return ImageOut.model_validate(response.json()).id
 
     def call_tool(self, name: str, arguments: dict[str, JsonValue]) -> ToolCallOut:
         """Ask the control plane to run one of the tools this step's turn was given."""
@@ -146,6 +180,8 @@ class ExecutorContext:
 
     run_id: UUID
     work: WorkItem
+    workflow: str
+    run_url: str | None
     workspace: Path
     control_plane: ControlPlane
 
@@ -161,11 +197,28 @@ class ExecutorContext:
     def record_usage(self, agent: str, usage: Usage) -> None:
         self.control_plane.record_usage(agent, usage)
 
+    def record_evidence(
+        self,
+        name: str,
+        value: JsonValue,
+        schema: dict[str, JsonValue],
+        commit: str | None,
+    ) -> None:
+        self.control_plane.record_evidence(name, value, schema, commit)
+
+    def recorded_evidence(self, commit: str) -> dict[str, JsonValue]:
+        return self.control_plane.recorded_evidence(commit)
+
     def record_merge(self, at: datetime) -> None:
         self.control_plane.record_merge(at)
 
-    def record_pull_request(self, url: str, state: PullRequestState) -> None:
-        self.control_plane.record_pull_request(url, state)
+    def record_pull_request(
+        self, url: str, state: PullRequestState, head: str | None = None
+    ) -> None:
+        self.control_plane.record_pull_request(url, state, head)
+
+    def record_evidence_post(self, name: str, pull_request_url: str) -> None:
+        self.control_plane.record_evidence_post(name, pull_request_url)
 
 
 def wait_for_services(addresses: Sequence[str], policy: ReadyPolicy) -> None:
@@ -199,6 +252,8 @@ def _run_step(
     ctx = ExecutorContext(
         run_id=run.run_id,
         work=run.work,
+        workflow=run.workflow,
+        run_url=run.run_url,
         workspace=workspace,
         control_plane=control_plane,
     )

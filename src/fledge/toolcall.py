@@ -21,6 +21,7 @@ from uuid import UUID
 import httpx
 from pydantic import JsonValue, TypeAdapter
 
+from fledge.evidence import map_images
 from fledge.executor import ControlPlane
 from fledge.tools import Tool
 from fledge.wire import API_URL_ENV, STEP_RUN_ID_ENV, STEP_TOKEN_ENV
@@ -40,7 +41,8 @@ _ARGUMENTS: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue]
 class _Offer:
     """What the command needs to call the tools of the turn in progress."""
 
-    tools: list[str]
+    tools: dict[str, dict[str, JsonValue]]
+    """The JSON Schema of each tool's arguments, by the tool's name."""
     api_url: str
     step_run_id: UUID
     token: str
@@ -62,7 +64,7 @@ def offer(state_dir: Path, tools: Sequence[Tool]) -> str:
     file.write_bytes(
         _OFFER.dump_json(
             _Offer(
-                [tool.name for tool in tools],
+                {tool.name: tool.input_schema for tool in tools},
                 os.environ[API_URL_ENV],
                 UUID(os.environ[STEP_RUN_ID_ENV]),
                 os.environ[STEP_TOKEN_ENV],
@@ -107,20 +109,39 @@ def main(state_dir: Path, name: str, stdin: TextIO, stdout: TextIO) -> int:
         stdout.write("this turn has no tools\n")
         return 2
     if name not in offered.tools:
-        stdout.write(f"this turn has no tool named {name!r}; it has {offered.tools}\n")
+        stdout.write(
+            f"this turn has no tool named {name!r}; it has {list(offered.tools)}\n"
+        )
         return 2
     try:
         arguments = _ARGUMENTS.validate_json(stdin.read() or "{}")
     except ValueError as err:
         stdout.write(f"standard input is not a JSON object: {err}\n")
         return 2
+    return _call(offered, name, arguments, stdout)
+
+
+def _call(
+    offered: _Offer, name: str, arguments: dict[str, JsonValue], stdout: TextIO
+) -> int:
     with httpx.Client(
         base_url=offered.api_url,
         headers={"Authorization": f"Bearer {offered.token}"},
         timeout=httpx.Timeout(5.0, read=CALL_TIMEOUT_SECONDS),
     ) as client:
         try:
-            out = ControlPlane(client, offered.step_run_id).call_tool(name, arguments)
+            control_plane = ControlPlane(client, offered.step_run_id)
+            given = _ARGUMENTS.validate_python(
+                map_images(
+                    arguments,
+                    offered.tools[name],
+                    lambda path: str(control_plane.upload_image(Path(path))),
+                )
+            )
+            out = control_plane.call_tool(name, given)
+        except OSError as err:
+            stdout.write(f"an image could not be read: {err}\n")
+            return 1
         except httpx.HTTPStatusError as err:
             stdout.write(f"the control plane refused the call: {err.response.text}\n")
             return 1

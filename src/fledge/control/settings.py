@@ -16,6 +16,10 @@ class Settings(BaseSettings):
     image: str = "fledge:dev"
     api_url: str = "http://fledge:8000"
     """Where step containers reach the control plane."""
+    public_url: str | None = None
+    """Where people open Fledge in a browser, such as
+    "https://fledge.example.com". Evidence posted to a pull request links to
+    the run when it is set."""
     docker_network: str = "fledge"
     max_concurrent_steps: int = 1
     """How many step containers may run at once. A run waiting on CI or a
@@ -37,6 +41,11 @@ class Settings(BaseSettings):
     a local checkout's step code runs without rebuilding the image."""
     workflows_dir: Path = Path("workflows")
     """Directory of Python files defining the workflows, each with its trigger."""
+
+    @field_validator("public_url")
+    @classmethod
+    def _without_trailing_slash(cls, value: str | None) -> str | None:
+        return None if value is None else value.rstrip("/")
 
     @field_validator("step_secrets", mode="before")
     @classmethod
