@@ -99,6 +99,8 @@ class CallRow:
     finished_at: datetime | None
     branch: str = ""
     """Which branch of the run made the call: see `engine.PendingCall.branch`."""
+    stage: str = ""
+    """The workflow's named stage the call was made in, or empty."""
 
 
 @dataclass(frozen=True)
@@ -558,6 +560,7 @@ class Store:
         args: dict[str, JsonValue],
         token_hash: str | None = None,
         branch: str = "",
+        stage: str = "",
     ) -> CallRow:
         async with (
             self._pool.connection() as conn,
@@ -566,12 +569,14 @@ class Store:
             await cur.execute(
                 sql.SQL(
                     "INSERT INTO calls "
-                    "(run_id, branch, position, kind, name, function, args, token_hash) "
-                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {}"
+                    "(run_id, branch, stage, position, kind, name, function, args, "
+                    "token_hash) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {}"
                 ).format(_CALL),
                 (
                     run_id,
                     branch,
+                    stage,
                     position,
                     kind,
                     name,

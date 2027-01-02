@@ -29,4 +29,4 @@ def test_migrate_creates_schema_and_is_repeatable(database_url: str) -> None:
         "evidence_images",
     }
     assert expected <= tables
-    assert versions == (12,)
+    assert versions == (13,)
